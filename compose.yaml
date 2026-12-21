@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: agent_comms
+      POSTGRES_USER: agent_comms
+      POSTGRES_PASSWORD: local-dev-only
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - agent_comms_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_comms -d agent_comms"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  agent_comms_data:
