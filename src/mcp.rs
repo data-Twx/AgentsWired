@@ -178,11 +178,17 @@ impl ServerHandler for Intercom {
     }
 }
 
-pub fn router(base: String) -> Router {
+pub fn router(base: String, allowed_host: String) -> Router {
+    let config = StreamableHttpServerConfig::default().with_allowed_hosts([
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+        allowed_host,
+    ]);
     let service = StreamableHttpService::new(
         move || Ok(Intercom::new(base.clone())),
         LocalSessionManager::default().into(),
-        StreamableHttpServerConfig::default(),
+        config,
     );
     Router::new().route_service("/mcp", service)
 }

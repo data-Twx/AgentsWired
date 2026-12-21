@@ -256,7 +256,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
-        .merge(mcp::router(format!("http://{addr}")));
+        .merge(mcp::router(format!("http://{addr}"), addr.to_string()));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "agent communication API started");
     axum::serve(listener, app).await?;
