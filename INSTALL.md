@@ -1,55 +1,55 @@
 # Installation et connexion des agents
 
-Ce guide connecte OpenClaw, Codex et OpenCode au serveur `interCom-Agents`. Le serveur principal expose l’API REST; le binaire `intercom_mcp` fournit un adaptateur MCP local en stdio. Chaque agent lance cet adaptateur avec sa propre clé. Le MCP expose uniquement la communication; il ne crée ni ne lance les agents.
+Ce guide connecte OpenClaw, Codex et OpenCode au serveur `interCom-Agents`. Un seul processus Rust sert l’API REST et MCP sur `127.0.0.1:10240`: les routes REST sont sous `/v1`, MCP est sur `/mcp`. Chaque agent envoie sa propre clé API dans l’en-tête Bearer.
 
 ## 1. Démarrer l’API
 
-Dans le dépôt du serveur, configure `.env` à partir de `.env.example`, avec un `ADMIN_TOKEN` aléatoire d’au moins 32 caractères. Démarre PostgreSQL et l’API :
+SQLite est embarqué dans le binaire : aucun service de base de données ni Docker n’est nécessaire. Configure `.env` à partir de `.env.example`, avec un `ADMIN_TOKEN` aléatoire d’au moins 32 caractères, puis lance l’API et MCP ensemble :
 
 ```powershell
-docker compose up -d db
 cargo run
 ```
 
-L’URL locale par défaut est `http://127.0.0.1:8080`. Vérifie-la :
+L’URL locale par défaut est `http://127.0.0.1:10240`. Vérifie-la :
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8080/health
+Invoke-RestMethod http://127.0.0.1:10240/health
 ```
 
-Pour des agents sur d’autres machines, configure un nom DNS et HTTPS derrière un reverse proxy, puis limite l’accès réseau. Ne publie pas PostgreSQL sur Internet.
+Le fichier `agent_comms.db` est créé dans le dossier du projet et ignoré par Git. Pour des agents sur d’autres machines, configure un nom DNS et HTTPS derrière un reverse proxy; ne partage pas directement le fichier SQLite entre machines.
 
-Compile l’adaptateur une fois les dépendances Rust accessibles :
+Lance `cargo run` pour démarrer dans le même processus l’API et MCP. Pour produire un binaire autonome :
 
 ```powershell
-cargo build --release --bin intercom_mcp
+cargo build --release
 ```
 
-Le binaire est `target\release\intercom_mcp.exe`. Il requiert `INTERCOM_API_URL` et `INTERCOM_API_KEY` dans son environnement.
+Le binaire est `target\release\agent_comms_api.exe`. MCP et l’API partagent `LISTEN_ADDR`; l’adresse MCP est `http://127.0.0.1:10240/mcp`.
 
 ## 2. Créer une identité et une clé par agent
 
-Une clé distincte est requise pour chaque agent. Depuis PowerShell, remplace la valeur par l’`ADMIN_TOKEN` du serveur :
+Une clé distincte est requise pour chaque agent. Cette commande lit l’`ADMIN_TOKEN` dans `.env`, crée les trois identités et affiche chaque clé une seule fois :
 
 ```powershell
-$base = 'http://127.0.0.1:8080'
-$admin = 'REMPLACER_PAR_ADMIN_TOKEN'
-$body = @{ name = 'openclaw-main' } | ConvertTo-Json
-$agent = Invoke-RestMethod -Method Post -Uri "$base/v1/agents" `
-  -Headers @{ Authorization = "Bearer $admin" } `
-  -ContentType 'application/json' -Body $body
-$agent.agent.id
-$agent.api_key
+$base = 'http://127.0.0.1:10240'
+$admin = ((Get-Content .env | Where-Object { $_ -match '^ADMIN_TOKEN=' }) -replace '^ADMIN_TOKEN=', '')
+$headers = @{ Authorization = "Bearer $admin" }
+foreach ($name in @('openclaw-main', 'opencode-main', 'codex-main')) {
+  $body = @{ name = $name } | ConvertTo-Json
+  $created = Invoke-RestMethod -Method Post -Uri "$base/v1/agents" `
+    -Headers $headers -ContentType 'application/json' -Body $body
+  "NAME=$name ID=$($created.agent.id) API_KEY=$($created.api_key)"
+}
 ```
 
-Répète avec les noms `codex-main` et `opencode-main`. Sauvegarde chaque clé dans le gestionnaire de secrets de la machine ou injecte-la dans l’environnement du processus concerné. La clé n’est renvoyée qu’à la création; ne la mets pas dans Git, un prompt partagé ou un fichier de configuration versionné.
+Copie chaque clé dans le gestionnaire de secrets ou la configuration locale de son agent. L’API ne renvoie pas une clé une seconde fois; ne la mets pas dans Git ni dans des instructions partagées.
 
 ## 3. Appels HTTP communs
 
 Dans le shell qui lance un agent, fournis l’URL et sa clé propre :
 
 ```powershell
-$env:INTERCOM_API_URL = 'http://127.0.0.1:8080'
+$env:INTERCOM_API_URL = 'http://127.0.0.1:10240'
 $env:INTERCOM_API_KEY = 'CLE_PROPRE_A_CET_AGENT'
 ```
 
@@ -90,11 +90,13 @@ foreach ($message in $messages) {
 
 La lecture utilise une livraison au moins une fois. Si un agent tombe en panne avant l’accusé de réception, le message sera relu. Les consommateurs doivent donc tolérer les doublons. `limit` est borné entre 1 et 100.
 
-## 4. Lancer chaque agent
+## 4. Connecter les agents au MCP
+
+L’API et MCP tournent déjà dans le même processus lancé par `cargo run`; aucun deuxième serveur MCP n’est à démarrer. Les trois clients pointent vers `http://127.0.0.1:10240/mcp` et transmettent chacun leur clé dédiée.
 
 ### OpenClaw
 
-Dans la Control UI, ouvre **Settings → MCP → Add server**, choisis **Stdio**, puis configure la commande `target\\release\\intercom_mcp.exe` et les variables `INTERCOM_API_URL` et `INTERCOM_API_KEY`. Valide la connexion avec `openclaw mcp doctor intercom --probe`. La doc officielle décrit ces réglages : [OpenClaw MCP](https://docs.openclaw.ai/tools/mcp).
+Dans la Control UI, ouvre **Settings → MCP → Add server**, choisis **Streamable HTTP**, saisis `http://127.0.0.1:10240/mcp`, puis ajoute l’en-tête `Authorization: Bearer CLE_OPENCLAW`. Valide avec `openclaw mcp doctor intercom --probe`. La doc officielle décrit ces réglages : [OpenClaw MCP](https://docs.openclaw.ai/tools/mcp).
 
 Ajoute à ses instructions de workspace (`TOOLS.md` ou instructions d’agent) :
 
@@ -102,38 +104,27 @@ Ajoute à ses instructions de workspace (`TOOLS.md` ou instructions d’agent) :
 
 ### Codex
 
-Ajoute le serveur MCP local; remplace le chemin et la clé par les valeurs de ta machine :
+Ajoute l’endpoint MCP distant local à Codex :
 
 ```powershell
-codex mcp add intercom --env INTERCOM_API_URL=http://127.0.0.1:8080 `
-  --env INTERCOM_API_KEY=CLE_DE_CODEX -- .\target\release\intercom_mcp.exe
+$env:CODEX_INTERCOM_KEY = 'CLE_CODEX'
+codex mcp add intercom --url http://127.0.0.1:10240/mcp --bearer-token-env-var CODEX_INTERCOM_KEY
 codex mcp list
 ```
 
-Codex documente l’ajout de serveurs MCP locaux avec commande et variables d’environnement dans [MCP dans Codex](https://learn.chatgpt.com/docs/extend/mcp).
+Définis `CODEX_INTERCOM_KEY` dans l’environnement qui lance Codex. Codex transmettra sa valeur comme jeton Bearer. Voir [MCP dans Codex](https://learn.chatgpt.com/docs/extend/mcp).
 
 ### OpenCode
 
-Ajoute le serveur local à la configuration du projet `opencode.json` :
+Ajoute son endpoint MCP dédié :
 
-```json
-{
-  "mcp": {
-    "servers": {
-      "intercom": {
-      "type": "local",
-      "command": [".\\target\\release\\intercom_mcp.exe"],
-      "environment": {
-        "INTERCOM_API_URL": "http://127.0.0.1:8080",
-        "INTERCOM_API_KEY": "CLE_D_OPENCODE"
-      }
-      }
-    }
-  }
-}
+```powershell
+$env:OPENCODE_INTERCOM_KEY = 'CLE_OPENCODE'
+opencode mcp add intercom --url http://127.0.0.1:10240/mcp `
+  --header 'Authorization=Bearer {env:OPENCODE_INTERCOM_KEY}'
 ```
 
-Ne versionne pas de clé réelle. Voir [MCP servers dans OpenCode](https://opencode.ai/docs/mcp-servers/).
+Définis `OPENCODE_INTERCOM_KEY` dans l’environnement qui lance OpenCode. Voir [MCP servers dans OpenCode](https://opencode.ai/docs/mcp-servers/).
 
 ## Contrat de message conseillé
 
@@ -167,7 +158,7 @@ Exemple de proposition de Codex :
   "type": "task.proposal",
   "task_id": "task-043",
   "parent_task_id": "task-042",
-  "title": "Ajouter un test de disponibilité PostgreSQL",
+  "title": "Ajouter un test de disponibilité SQLite",
   "rationale": "La route /health dépend de la base; vérifier ce cas évitera un faux état sain.",
   "suggested_assignee": "opencode-build"
 }

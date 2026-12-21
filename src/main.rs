@@ -1,3 +1,5 @@
+mod mcp;
+
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -9,14 +11,17 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool, postgres::PgPoolOptions};
-use std::{env, io, net::SocketAddr, path::Path as FsPath};
+use sqlx::{
+    FromRow, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+};
+use std::{env, io, net::SocketAddr, path::Path as FsPath, str::FromStr};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 #[derive(Clone)]
 struct AppState {
-    db: PgPool,
+    db: SqlitePool,
     admin_hash: String,
 }
 
@@ -127,7 +132,7 @@ fn authorize_admin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError
 async fn authorize_agent(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
     let hash = token_hash(bearer(headers)?);
     sqlx::query_as::<_, AgentIdentity>(
-        "SELECT id FROM agents WHERE token_hash = $1 AND active = TRUE",
+        "SELECT id FROM agents WHERE token_hash = ?1 AND active = TRUE",
     )
     .bind(hash)
     .fetch_optional(&state.db)
@@ -154,7 +159,7 @@ async fn create_agent(
         ));
     }
     let api_key = format!("ag_{}", Uuid::new_v4().simple());
-    let agent = sqlx::query_as::<_, Agent>("INSERT INTO agents (id,name,token_hash) VALUES ($1,$2,$3) ON CONFLICT (name) DO NOTHING RETURNING id,name,created_at")
+    let agent = sqlx::query_as::<_, Agent>("INSERT INTO agents (id,name,token_hash) VALUES (?1,?2,?3) ON CONFLICT (name) DO NOTHING RETURNING id,name,created_at")
         .bind(Uuid::new_v4()).bind(name).bind(token_hash(&api_key)).fetch_optional(&state.db).await?.ok_or(ApiError::Conflict)?;
     Ok((StatusCode::CREATED, Json(CreatedAgent { agent, api_key })))
 }
@@ -178,7 +183,7 @@ async fn send_message(
     Json(body): Json<SendMessage>,
 ) -> Result<(StatusCode, Json<Message>), ApiError> {
     let sender_id = authorize_agent(&state, &headers).await?;
-    let message = sqlx::query_as::<_, Message>("INSERT INTO messages (id,sender_id,recipient_id,payload) SELECT $1,$2,id,$4 FROM agents WHERE id=$3 AND active=TRUE RETURNING id,sender_id,recipient_id,payload,created_at,acknowledged_at")
+    let message = sqlx::query_as::<_, Message>("INSERT INTO messages (id,sender_id,recipient_id,payload) SELECT ?1,?2,id,?4 FROM agents WHERE id=?3 AND active=TRUE RETURNING id,sender_id,recipient_id,payload,created_at,acknowledged_at")
         .bind(Uuid::new_v4()).bind(sender_id).bind(body.recipient_id).bind(body.payload).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
     Ok((StatusCode::CREATED, Json(message)))
 }
@@ -191,7 +196,7 @@ async fn inbox(
     let agent_id = authorize_agent(&state, &headers).await?;
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let only_new = query.unacknowledged_only.unwrap_or(true);
-    let rows = sqlx::query_as::<_, Message>("SELECT id,sender_id,recipient_id,payload,created_at,acknowledged_at FROM messages WHERE recipient_id=$1 AND ($2=FALSE OR acknowledged_at IS NULL) ORDER BY created_at,id LIMIT $3")
+    let rows = sqlx::query_as::<_, Message>("SELECT id,sender_id,recipient_id,payload,created_at,acknowledged_at FROM messages WHERE recipient_id=?1 AND (?2=FALSE OR acknowledged_at IS NULL) ORDER BY created_at,id LIMIT ?3")
         .bind(agent_id).bind(only_new).bind(limit).fetch_all(&state.db).await?;
     Ok(Json(rows))
 }
@@ -202,7 +207,7 @@ async fn acknowledge(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Message>, ApiError> {
     let agent_id = authorize_agent(&state, &headers).await?;
-    let row = sqlx::query_as::<_, Message>("UPDATE messages SET acknowledged_at=COALESCE(acknowledged_at,NOW()) WHERE id=$1 AND recipient_id=$2 RETURNING id,sender_id,recipient_id,payload,created_at,acknowledged_at")
+    let row = sqlx::query_as::<_, Message>("UPDATE messages SET acknowledged_at=COALESCE(acknowledged_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1 AND recipient_id=?2 RETURNING id,sender_id,recipient_id,payload,created_at,acknowledged_at")
         .bind(id).bind(agent_id).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
     Ok(Json(row))
 }
@@ -226,11 +231,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .into());
     }
     let addr: SocketAddr = env::var("LISTEN_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:8080".into())
+        .unwrap_or_else(|_| "127.0.0.1:10240".into())
         .parse()?;
-    let db = PgPoolOptions::new()
-        .max_connections(10)
-        .connect(&db_url)
+    let db_options = SqliteConnectOptions::from_str(&db_url)?
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(db_options)
         .await?;
     sqlx::migrate::Migrator::new(FsPath::new("migrations"))
         .await?
@@ -247,7 +255,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .route("/v1/messages/{id}/ack", post(acknowledge))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(TraceLayer::new_for_http())
-        .with_state(state);
+        .with_state(state)
+        .merge(mcp::router(format!("http://{addr}")));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "agent communication API started");
     axum::serve(listener, app).await?;

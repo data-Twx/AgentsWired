@@ -2,12 +2,11 @@
 
 ## Structure
 
-`src/main.rs` contient l’API Rust et sa logique d’authentification. `migrations/` contient les migrations PostgreSQL. `compose.yaml` fournit PostgreSQL pour le développement local; `.env.example` documente la configuration. Le serveur est écrit en Rust; les clients agents peuvent être dans d’autres langages.
+`src/main.rs` contient l’API Rust et sa logique d’authentification; `src/mcp.rs` ajoute MCP dans le même processus. `migrations/` contient les migrations SQLite. La base locale est le fichier ignoré `agent_comms.db`; `.env.example` documente la configuration. Les clients agents peuvent être dans d’autres langages.
 
 ## Commandes
 
-- `docker compose up -d db` démarre PostgreSQL local.
-- `cargo run` lance l’API et applique les migrations.
+- `cargo run` lance API et MCP dans un processus et applique les migrations SQLite.
 - `cargo fmt --check` vérifie le formatage Rust.
 - `cargo check` compile et vérifie les types.
 - `cargo test` exécute les tests quand ils sont présents.
@@ -18,7 +17,7 @@ Respectez `rustfmt`, utilisez `snake_case` pour fonctions et variables, `PascalC
 
 ## Sécurité et configuration
 
-Ne versionnez jamais `.env` ni les clés d’agents. `ADMIN_TOKEN` doit être aléatoire et contenir au moins 32 caractères. Les clés d’agents ne sont renvoyées qu’à leur création. Déployez l’API derrière TLS et gardez PostgreSQL sur un réseau privé.
+Ne versionnez jamais `.env`, `agent_comms.db` ni les clés d’agents. `ADMIN_TOKEN` doit être aléatoire et contenir au moins 32 caractères. Les clés d’agents ne sont renvoyées qu’à leur création. Déployez l’API derrière TLS et gardez le fichier SQLite sur le serveur.
 
 ## Commits et demandes de fusion
 
