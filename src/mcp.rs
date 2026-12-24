@@ -37,6 +37,16 @@ struct InboxArgs {
 struct AckArgs {
     message_id: String,
 }
+#[derive(Deserialize, JsonSchema)]
+struct StatusArgs {
+    status: String,
+    current_task: Option<String>,
+    lease_minutes: Option<i64>,
+}
+#[derive(Deserialize, JsonSchema)]
+struct CodexSessionArgs {
+    thread_id: String,
+}
 
 impl Intercom {
     fn new(base: String) -> Self {
@@ -103,7 +113,7 @@ impl Intercom {
 
 #[tool_router]
 impl Intercom {
-    #[tool(description = "Liste les agents joignables et leurs identifiants.")]
+    #[tool(description = "Liste les agents, leurs identifiants et leur état idle/working actuel.")]
     async fn list_agents(
         &self,
         Extension(parts): Extension<Parts>,
@@ -113,6 +123,45 @@ impl Intercom {
                 reqwest::Method::GET,
                 "/v1/agents",
                 None,
+                Self::bearer(&parts)?,
+            )
+            .await?,
+        )
+    }
+    #[tool(
+        description = "Déclare ton état idle ou working. Pour working, ajoute éventuellement current_task; l'état expire après lease_minutes (30 par défaut, maximum 120). Déclare idle quand tu as terminé."
+    )]
+    async fn set_status(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<StatusArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        Self::result(
+            self.request(
+                reqwest::Method::POST,
+                "/v1/agents/me/status",
+                Some(json!({"status":args.status,"current_task":args.current_task,"lease_minutes":args.lease_minutes})),
+                Self::bearer(&parts)?,
+            )
+            .await?,
+        )
+    }
+    #[tool(
+        description = "Enregistre l'UUID du fil de cette session Codex pour recevoir un rappel quand un message Intercom arrive. À appeler une fois depuis la session Codex ciblée."
+    )]
+    async fn register_codex_session(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<CodexSessionArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let thread_id = args.thread_id.parse::<uuid::Uuid>().map_err(|_| {
+            McpError::invalid_params("thread_id must be a Codex session UUID", None)
+        })?;
+        Self::result(
+            self.request(
+                reqwest::Method::POST,
+                "/v1/agents/me/codex-session",
+                Some(json!({"thread_id":thread_id})),
                 Self::bearer(&parts)?,
             )
             .await?,
@@ -174,7 +223,7 @@ impl ServerHandler for Intercom {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::from_build_env())
-            .with_instructions("Use list_agents, send_message, read_inbox and acknowledge to coordinate tasks. Keep task_id stable and acknowledge only after processing.")
+            .with_instructions("Use list_agents, set_status, send_message, read_inbox and acknowledge to coordinate tasks. Codex CLI sessions can register their current session UUID with register_codex_session to receive a fixed inbox reminder when a message arrives. Set status to working with current_task when starting a task, and idle when done. Keep task_id stable and acknowledge only after processing.")
     }
 }
 
