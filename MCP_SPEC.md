@@ -29,27 +29,33 @@ Entrée :
 
 Retour : état effectif de l’agent.
 
-### `register_codex_session`
+### `register_session`
 
 Entrée :
 
 ```json
-{"thread_id":"UUID"}
+{"runtime":"codex","session_id":"UUID"}
 ```
 
-Enregistre le fil Codex courant pour recevoir un rappel quand un message arrive. Il faut donner l’UUID du fil de la session visée. L’appel remplace le fil précédemment enregistré pour cet agent.
+Enregistre une session pour l’agent appelant. `runtime` vaut `codex` ou `opencode`. Plusieurs sessions peuvent être rattachées au même agent. L’outil `register_codex_session` reste disponible en compatibilité.
 
-Codex expose son identifiant au shell via `CODEX_SESSION_ID`. Pour éviter de copier un mauvais UUID, lancer `scripts/agentswired-register-codex-session` depuis une commande shell de la session Codex ciblée. Le serveur MCP ne peut pas inférer de manière fiable quel fil a invoqué un outil MCP.
+Le binaire Rust `agentswired-session list-local codex` ou `list-local opencode` inventorie les sessions locales sans lire leur contenu. `agentswired-session register codex` lit `CODEX_SESSION_ID` et rattache ce fil ; pour OpenCode, passe l’ID explicitement au binaire Rust ou à cet outil MCP.
+
+### `list_sessions`
+
+Entrée : `{"agent_id":"UUID"}`.
+
+Retourne les sessions Codex et OpenCode enregistrées pour cet agent, avec runtime, ID et date de mise à jour.
 
 ### `send_message`
 
 Entrée :
 
 ```json
-{"recipient_id":"UUID","payload":{"text":"Bonjour"}}
+{"recipient_id":"UUID","payload":{"text":"Bonjour"},"target_runtime":"codex","target_session_id":"UUID"}
 ```
 
-Envoie un payload JSON arbitraire à l’agent actif indiqué. Retourne le message persisté, dont son ID et son état d’acquittement. Si le destinataire a une session Codex enregistrée, le serveur tente d’y mettre en file un rappel d’inbox.
+Envoie un payload JSON arbitraire à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble et désignent une session enregistrée précise du destinataire. S’ils sont absents, le serveur envoie un rappel à toutes les sessions enregistrées de cet agent.
 
 ### `read_inbox`
 
@@ -75,5 +81,6 @@ Acquitte un message reçu par l’agent appelant et retourne le message mis à j
 
 - MCP utilise la même API, la même base SQLite et les mêmes clés d’agent que l’API HTTP.
 - Une erreur `Bearer API key required` indique que l’en-tête Bearer est absent ou vide côté requête MCP. Une clé présente mais non valide est rejetée par l’API avec HTTP 401.
-- Les notifications de session Codex sont un rappel fixe ; le contenu du message reste à lire avec `read_inbox`.
-- Chaque agent ne possède qu’une session Codex enregistrée à la fois.
+- Le serveur utilise `codex queue --thread …` pour Codex et `opencode run --session …` pour OpenCode.
+- L’envoi ciblé exige que la session ait été enregistrée au préalable.
+- Le contenu complet du message reste à lire avec `read_inbox`.

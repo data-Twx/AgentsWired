@@ -24,6 +24,7 @@ struct AppState {
     db: SqlitePool,
     admin_hash: String,
     codex_cli_path: String,
+    opencode_cli_path: String,
 }
 
 #[derive(Debug)]
@@ -102,6 +103,8 @@ struct CreatedAgent {
 struct SendMessage {
     recipient_id: Uuid,
     payload: Value,
+    target_runtime: Option<String>,
+    target_session_id: Option<String>,
 }
 #[derive(Deserialize)]
 struct InboxQuery {
@@ -117,6 +120,17 @@ struct UpdateAgentStatus {
 #[derive(Deserialize)]
 struct RegisterCodexSession {
     thread_id: Uuid,
+}
+#[derive(Serialize, sqlx::FromRow)]
+struct AgentSession {
+    runtime: String,
+    session_id: String,
+    updated_at: DateTime<Utc>,
+}
+#[derive(Deserialize)]
+struct RegisterSession {
+    runtime: String,
+    session_id: String,
 }
 
 fn token_hash(token: &str) -> String {
@@ -230,35 +244,101 @@ async fn register_codex_session(
     Json(body): Json<RegisterCodexSession>,
 ) -> Result<Json<Value>, ApiError> {
     let agent_id = authorize_agent(&state, &headers).await?;
-    sqlx::query("INSERT INTO codex_sessions (agent_id,thread_id,updated_at) VALUES (?1,?2,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(agent_id) DO UPDATE SET thread_id=excluded.thread_id,updated_at=excluded.updated_at")
-        .bind(agent_id)
-        .bind(body.thread_id.to_string())
-        .execute(&state.db)
-        .await?;
-    Ok(Json(json!({"registered":true,"thread_id":body.thread_id})))
+    register_session_for_agent(&state, agent_id, "codex", body.thread_id.to_string()).await?;
+    Ok(Json(
+        json!({"registered":true,"runtime":"codex","session_id":body.thread_id,"thread_id":body.thread_id}),
+    ))
 }
 
-fn queue_codex_wakeup(cli_path: String, thread_id: String) {
-    const REMINDER: &str = "Intercom : un nouveau message est disponible. Consulte read_inbox et traite-le selon les consignes de cette session.";
-    match Command::new(cli_path)
-        .args([
-            "queue",
-            "--thread",
-            &thread_id,
-            "--message",
-            REMINDER,
-            "--resume",
-        ])
-        .output()
+async fn register_session_for_agent(
+    state: &AppState,
+    agent_id: Uuid,
+    runtime: &str,
+    session_id: String,
+) -> Result<(), ApiError> {
+    if runtime != "codex" && runtime != "opencode" {
+        return Err(ApiError::BadRequest("runtime must be codex or opencode"));
+    }
+    if session_id.trim().is_empty()
+        || session_id.len() > 200
+        || session_id.chars().any(char::is_control)
     {
+        return Err(ApiError::BadRequest(
+            "session_id must contain 1 to 200 visible characters",
+        ));
+    }
+    sqlx::query("INSERT INTO agent_sessions (agent_id,runtime,session_id,updated_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(agent_id,runtime,session_id) DO UPDATE SET updated_at=excluded.updated_at")
+        .bind(agent_id)
+        .bind(runtime)
+        .bind(session_id)
+        .execute(&state.db)
+        .await?;
+    Ok(())
+}
+
+async fn register_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RegisterSession>,
+) -> Result<Json<Value>, ApiError> {
+    let agent_id = authorize_agent(&state, &headers).await?;
+    register_session_for_agent(&state, agent_id, &body.runtime, body.session_id.clone()).await?;
+    Ok(Json(
+        json!({"registered":true,"runtime":body.runtime,"session_id":body.session_id}),
+    ))
+}
+
+async fn list_agent_sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(agent_id): Path<Uuid>,
+) -> Result<Json<Vec<AgentSession>>, ApiError> {
+    authorize_agent(&state, &headers).await?;
+    let active: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND active=TRUE)")
+            .bind(agent_id)
+            .fetch_one(&state.db)
+            .await?;
+    if !active {
+        return Err(ApiError::NotFound);
+    }
+    let sessions = sqlx::query_as::<_, AgentSession>(
+        "SELECT runtime,session_id,updated_at FROM agent_sessions WHERE agent_id=?1 ORDER BY runtime,updated_at DESC,session_id",
+    )
+    .bind(agent_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(sessions))
+}
+
+fn queue_session_wakeup(cli_path: String, runtime: String, session_id: String) {
+    const REMINDER: &str = "Intercom : un nouveau message est disponible. Consulte read_inbox et traite-le selon les consignes de cette session.";
+    let mut command = Command::new(cli_path);
+    match runtime.as_str() {
+        "codex" => {
+            command.args([
+                "queue",
+                "--thread",
+                &session_id,
+                "--message",
+                REMINDER,
+                "--resume",
+            ]);
+        }
+        "opencode" => {
+            command.args(["run", "--session", &session_id, REMINDER]);
+        }
+        _ => return,
+    }
+    match command.output() {
         Ok(output) if output.status.success() => {
-            tracing::info!(%thread_id, "Codex inbox reminder queued");
+            tracing::info!(%runtime, %session_id, "agent session reminder queued");
         }
         Ok(output) => {
-            tracing::warn!(%thread_id, status = %output.status, "Codex wake command failed");
+            tracing::warn!(%runtime, %session_id, status = %output.status, "agent session wake command failed");
         }
         Err(error) => {
-            tracing::warn!(%thread_id, %error, "could not start Codex wake command");
+            tracing::warn!(%runtime, %session_id, %error, "could not start agent CLI");
         }
     }
 }
@@ -299,16 +379,41 @@ async fn send_message(
     Json(body): Json<SendMessage>,
 ) -> Result<(StatusCode, Json<Message>), ApiError> {
     let sender_id = authorize_agent(&state, &headers).await?;
+    let target = match (&body.target_runtime, &body.target_session_id) {
+        (Some(runtime), Some(session_id)) if runtime == "codex" || runtime == "opencode" => {
+            Some((runtime.clone(), session_id.clone()))
+        }
+        (None, None) => None,
+        _ => {
+            return Err(ApiError::BadRequest(
+                "target_runtime and target_session_id must be provided together; runtime must be codex or opencode",
+            ));
+        }
+    };
+    let sessions = if let Some((runtime, session_id)) = target {
+        let registered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE agent_id=?1 AND runtime=?2 AND session_id=?3)")
+            .bind(body.recipient_id).bind(&runtime).bind(&session_id).fetch_one(&state.db).await?;
+        if !registered {
+            return Err(ApiError::NotFound);
+        }
+        vec![(runtime, session_id)]
+    } else {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT runtime,session_id FROM agent_sessions WHERE agent_id=?1",
+        )
+        .bind(body.recipient_id)
+        .fetch_all(&state.db)
+        .await?
+    };
     let message = sqlx::query_as::<_, Message>("INSERT INTO messages (id,sender_id,recipient_id,payload) SELECT ?1,?2,id,?4 FROM agents WHERE id=?3 AND active=TRUE RETURNING id,sender_id,recipient_id,payload,created_at,acknowledged_at")
         .bind(Uuid::new_v4()).bind(sender_id).bind(body.recipient_id).bind(body.payload).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
-    let thread_id: Option<String> =
-        sqlx::query_scalar("SELECT thread_id FROM codex_sessions WHERE agent_id=?1")
-            .bind(message.recipient_id)
-            .fetch_optional(&state.db)
-            .await?;
-    if let Some(thread_id) = thread_id {
-        let cli_path = state.codex_cli_path.clone();
-        tokio::task::spawn_blocking(move || queue_codex_wakeup(cli_path, thread_id));
+    for (runtime, session_id) in sessions {
+        let cli_path = if runtime == "codex" {
+            state.codex_cli_path.clone()
+        } else {
+            state.opencode_cli_path.clone()
+        };
+        tokio::task::spawn_blocking(move || queue_session_wakeup(cli_path, runtime, session_id));
     }
     Ok((StatusCode::CREATED, Json(message)))
 }
@@ -370,12 +475,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         db,
         admin_hash: token_hash(&admin),
         codex_cli_path: codex_cli_path(),
+        opencode_cli_path: env::var("OPENCODE_CLI_PATH").unwrap_or_else(|_| "opencode".into()),
     };
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1/agents", get(list_agents).post(create_agent))
+        .route("/v1/agents/{id}/sessions", get(list_agent_sessions))
         .route("/v1/agents/me/status", post(update_agent_status))
         .route("/v1/agents/me/codex-session", post(register_codex_session))
+        .route("/v1/agents/me/sessions", post(register_session))
         .route("/v1/messages", get(inbox).post(send_message))
         .route("/v1/messages/{id}/ack", post(acknowledge))
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -412,6 +520,7 @@ mod tests {
             db,
             admin_hash: token_hash(ADMIN),
             codex_cli_path: "/no-such-codex-binary-in-tests".into(),
+            opencode_cli_path: "/no-such-opencode-binary-in-tests".into(),
         }
     }
 
@@ -451,6 +560,31 @@ mod tests {
         .expect("session registration should succeed");
         assert_eq!(registered["registered"], true);
         assert_eq!(registered["thread_id"], thread_id.to_string());
+        let open_session = "ses_synthetic_opencode".to_string();
+        let Json(_) = register_session(
+            State(state.clone()),
+            bearer_header(&recipient.api_key),
+            Json(RegisterSession {
+                runtime: "opencode".into(),
+                session_id: open_session.clone(),
+            }),
+        )
+        .await
+        .expect("OpenCode session registration should succeed");
+        let Json(sessions) = list_agent_sessions(
+            State(state.clone()),
+            bearer_header(&sender.api_key),
+            Path(recipient.agent.id),
+        )
+        .await
+        .expect("sender should be able to list recipient sessions");
+        assert_eq!(sessions.len(), 2);
+        assert!(sessions.iter().any(|session| {
+            session.runtime == "codex" && session.session_id == thread_id.to_string()
+        }));
+        assert!(sessions.iter().any(|session| {
+            session.runtime == "opencode" && session.session_id == open_session
+        }));
 
         let (status, Json(sent)) = send_message(
             State(state.clone()),
@@ -458,6 +592,8 @@ mod tests {
             Json(SendMessage {
                 recipient_id: recipient.agent.id,
                 payload: json!({"text":"synthetic hello"}),
+                target_runtime: Some("opencode".into()),
+                target_session_id: Some(open_session),
             }),
         )
         .await

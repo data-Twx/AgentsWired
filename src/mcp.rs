@@ -28,6 +28,12 @@ struct Intercom {
 struct SendArgs {
     recipient_id: String,
     payload: Value,
+    target_runtime: Option<String>,
+    target_session_id: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+struct ListSessionsArgs {
+    agent_id: String,
 }
 #[derive(Deserialize, JsonSchema)]
 struct InboxArgs {
@@ -46,6 +52,11 @@ struct StatusArgs {
 #[derive(Deserialize, JsonSchema)]
 struct CodexSessionArgs {
     thread_id: String,
+}
+#[derive(Deserialize, JsonSchema)]
+struct RegisterSessionArgs {
+    runtime: String,
+    session_id: String,
 }
 
 impl Intercom {
@@ -129,6 +140,28 @@ impl Intercom {
         )
     }
     #[tool(
+        description = "Liste les sessions Codex et OpenCode enregistrées pour un agent. Fournis l'UUID de l'agent destinataire."
+    )]
+    async fn list_sessions(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ListSessionsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let agent_id = args
+            .agent_id
+            .parse::<uuid::Uuid>()
+            .map_err(|_| McpError::invalid_params("agent_id must be an agent UUID", None))?;
+        Self::result(
+            self.request(
+                reqwest::Method::GET,
+                &format!("/v1/agents/{agent_id}/sessions"),
+                None,
+                Self::bearer(&parts)?,
+            )
+            .await?,
+        )
+    }
+    #[tool(
         description = "Déclare ton état idle ou working. Pour working, ajoute éventuellement current_task; l'état expire après lease_minutes (30 par défaut, maximum 120). Déclare idle quand tu as terminé."
     )]
     async fn set_status(
@@ -167,6 +200,24 @@ impl Intercom {
             .await?,
         )
     }
+    #[tool(
+        description = "Enregistre une session locale pour les rappels ciblés. runtime vaut codex ou opencode ; session_id est l'UUID/ID exact de cette session."
+    )]
+    async fn register_session(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<RegisterSessionArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        Self::result(
+            self.request(
+                reqwest::Method::POST,
+                "/v1/agents/me/sessions",
+                Some(json!({"runtime":args.runtime,"session_id":args.session_id})),
+                Self::bearer(&parts)?,
+            )
+            .await?,
+        )
+    }
     #[tool(description = "Envoie une tâche ou un message JSON à un autre agent.")]
     async fn send_message(
         &self,
@@ -177,7 +228,7 @@ impl Intercom {
             self.request(
                 reqwest::Method::POST,
                 "/v1/messages",
-                Some(json!({"recipient_id":args.recipient_id,"payload":args.payload})),
+                Some(json!({"recipient_id":args.recipient_id,"payload":args.payload,"target_runtime":args.target_runtime,"target_session_id":args.target_session_id})),
                 Self::bearer(&parts)?,
             )
             .await?,
@@ -223,7 +274,7 @@ impl ServerHandler for Intercom {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::from_build_env())
-            .with_instructions("Use list_agents, set_status, send_message, read_inbox and acknowledge to coordinate tasks. Codex CLI sessions can register their current session UUID with register_codex_session to receive a fixed inbox reminder when a message arrives. Set status to working with current_task when starting a task, and idle when done. Keep task_id stable and acknowledge only after processing.")
+            .with_instructions("Use list_agents and list_sessions to choose an agent and its registered Codex/OpenCode session. send_message can target one session with target_runtime and target_session_id; omit both to notify all sessions for that agent. register_session records a session for this agent. Keep task_id stable and acknowledge only after processing.")
     }
 }
 

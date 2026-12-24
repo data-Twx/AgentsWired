@@ -1,167 +1,178 @@
-# Installation et connexion des agents
+# Installation et intégration AgentsWired
 
-Ce guide connecte OpenClaw, Codex et OpenCode au serveur `interCom-Agents`. Un seul processus Rust sert l’API REST et MCP sur `127.0.0.1:10240`: les routes REST sont sous `/v1`, MCP est sur `/mcp`. Chaque agent envoie sa propre clé API dans l’en-tête Bearer.
+AgentsWired sert l’API HTTP et MCP Streamable HTTP dans le même processus Rust. Chaque agent utilise sa clé Bearer dédiée. Adresse locale par défaut : http://127.0.0.1:10240 ; endpoint MCP : /mcp.
 
-## 1. Démarrer l’API
+## Linux
 
-SQLite est embarqué dans le binaire : aucun service de base de données ni Docker n’est nécessaire. Configure `.env` à partir de `.env.example`, avec un `ADMIN_TOKEN` aléatoire d’au moins 32 caractères, puis lance l’API et MCP ensemble :
+### Démarrer depuis les sources
 
-```powershell
+Installe Rust/Cargo, puis depuis la racine du dépôt :
+
+```bash
+cargo check
+cp .env.example .env
+```
+
+Remplace ADMIN_TOKEN dans .env par un secret aléatoire d’au moins 32 caractères. Ne versionne pas ce fichier. Démarre le serveur et vérifie-le :
+
+```bash
 cargo run
+curl --fail http://127.0.0.1:10240/health
 ```
 
-L’URL locale par défaut est `http://127.0.0.1:10240`. Vérifie-la :
+Les migrations SQLite s’appliquent au démarrage. La base agent_comms.db reste locale au serveur.
+
+### Compiler et installer
+
+```bash
+cargo build --release -j 1
+./scripts/package-linux-release.sh
+```
+
+Le paquet est créé dans dist/ et inclut le serveur, le binaire Rust agentswired-session et l’installateur systemd utilisateur. Après extraction, lance install-linux.sh. Il garde sa configuration sous ~/.config/agentswired et ses données sous ~/.local/share/agentswired. Il ne crée pas les identités d’agents.
+
+### Créer une identité
+
+Une fois le serveur démarré, crée une identité (exemple OpenCode) :
+
+```bash
+set -a
+source .env
+set +a
+curl --fail-with-body --silent --show-error \
+  -X POST http://127.0.0.1:10240/v1/agents \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"opencode-main"}'
+```
+
+Sauvegarde agent.id et api_key dans ton gestionnaire de secrets. L’API affiche la clé une seule fois.
+
+## Windows (PowerShell)
+
+### Démarrer et compiler
+
+Installe Rust/Cargo. Crée .env depuis .env.example et définis un ADMIN_TOKEN aléatoire d’au moins 32 caractères. Depuis la racine du dépôt :
 
 ```powershell
+cargo check
+cargo run
 Invoke-RestMethod http://127.0.0.1:10240/health
-```
-
-Le fichier `agent_comms.db` est créé dans le dossier du projet et ignoré par Git. Pour des agents sur d’autres machines, configure un nom DNS et HTTPS derrière un reverse proxy; ne partage pas directement le fichier SQLite entre machines.
-
-Lance `cargo run` pour démarrer dans le même processus l’API et MCP. Pour produire un binaire autonome :
-
-```powershell
 cargo build --release
 ```
 
-Le binaire est `target\release\agent_comms_api.exe`. MCP et l’API partagent `LISTEN_ADDR`; l’adresse MCP est `http://127.0.0.1:10240/mcp`.
+Les exécutables sont target\release\agent_comms_api.exe et target\release\agentswired-session.exe. SQLite est intégrée ; Docker n’est pas requis.
 
-## 2. Créer une identité et une clé par agent
-
-Une clé distincte est requise pour chaque agent. Cette commande lit l’`ADMIN_TOKEN` dans `.env`, crée les trois identités et affiche chaque clé une seule fois :
+### Créer une identité
 
 ```powershell
 $base = 'http://127.0.0.1:10240'
 $admin = ((Get-Content .env | Where-Object { $_ -match '^ADMIN_TOKEN=' }) -replace '^ADMIN_TOKEN=', '')
 $headers = @{ Authorization = "Bearer $admin" }
-foreach ($name in @('openclaw-main', 'opencode-main', 'codex-main')) {
-  $body = @{ name = $name } | ConvertTo-Json
-  $created = Invoke-RestMethod -Method Post -Uri "$base/v1/agents" `
-    -Headers $headers -ContentType 'application/json' -Body $body
-  "NAME=$name ID=$($created.agent.id) API_KEY=$($created.api_key)"
-}
-```
-
-Copie chaque clé dans le gestionnaire de secrets ou la configuration locale de son agent. L’API ne renvoie pas une clé une seconde fois; ne la mets pas dans Git ni dans des instructions partagées.
-
-## 3. Appels HTTP communs
-
-Dans le shell qui lance un agent, fournis l’URL et sa clé propre :
-
-```powershell
-$env:INTERCOM_API_URL = 'http://127.0.0.1:10240'
-$env:INTERCOM_API_KEY = 'CLE_PROPRE_A_CET_AGENT'
-```
-
-Lister les agents et récupérer l’UUID du destinataire :
-
-```powershell
-$headers = @{ Authorization = "Bearer $env:INTERCOM_API_KEY" }
-$agents = Invoke-RestMethod "$env:INTERCOM_API_URL/v1/agents" -Headers $headers
-$agents | Format-Table id, name
-```
-
-Envoyer un message à un autre agent :
-
-```powershell
-$recipient = 'UUID_DU_DESTINATAIRE'
-$body = @{
-  recipient_id = $recipient
-  payload = @{
-    type = 'task_update'
-    conversation_id = 'demo-001'
-    text = 'Analyse terminée; voici le résumé.'
-  }
-} | ConvertTo-Json -Depth 10
-Invoke-RestMethod -Method Post -Uri "$env:INTERCOM_API_URL/v1/messages" `
+$body = @{ name = 'codex-main' } | ConvertTo-Json
+$created = Invoke-RestMethod -Method Post -Uri "$base/v1/agents" `
   -Headers $headers -ContentType 'application/json' -Body $body
+"ID=$($created.agent.id) API_KEY=$($created.api_key)"
 ```
 
-Lire les messages non acquittés, les traiter, puis accuser réception de chacun :
+Crée un nom distinct par client et sauvegarde chaque clé immédiatement. Une clé perdue ne peut pas être récupérée par l’API.
+
+### Menu de notification Windows
 
 ```powershell
-$messages = Invoke-RestMethod "$env:INTERCOM_API_URL/v1/messages?limit=50" -Headers $headers
-foreach ($message in $messages) {
-  $message.payload | ConvertTo-Json -Depth 10
-  # Accuser réception uniquement après traitement réussi.
-  Invoke-RestMethod -Method Post -Uri "$env:INTERCOM_API_URL/v1/messages/$($message.id)/ack" -Headers $headers
-}
+cargo build --release
+Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @(
+  '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File',
+  (Join-Path $PWD 'scripts\intercom-tray.ps1')
+)
 ```
 
-La lecture utilise une livraison au moins une fois. Si un agent tombe en panne avant l’accusé de réception, le message sera relu. Les consommateurs doivent donc tolérer les doublons. `limit` est borné entre 1 et 100.
+Le menu démarre, arrête ou redémarre le serveur et ouvre les journaux. Fermer le menu ne stoppe pas le serveur.
 
-## 4. Connecter les agents au MCP
+## Intégration de chaque client MCP adopté
 
-L’API et MCP tournent déjà dans le même processus lancé par `cargo run`; aucun deuxième serveur MCP n’est à démarrer. Les trois clients pointent vers `http://127.0.0.1:10240/mcp` et transmettent chacun leur clé dédiée.
+Les exemples CLI sont sur une seule ligne pour fonctionner dans Bash et PowerShell. Dans PowerShell, définis les secrets avec $env:NOM_VARIABLE = 'clé'. Sur la même machine, utilise http://127.0.0.1:10240/mcp ; pour un client distant, passe par l’URL HTTPS du reverse proxy.
+
+Sur la même machine, utilise http://127.0.0.1:10240/mcp. Depuis une autre machine, utilise l’URL HTTPS publique du reverse proxy. Chaque client doit envoyer sa propre clé Bearer ; ne place jamais les clés dans Git.
 
 ### OpenClaw
 
-Dans la Control UI, ouvre **Settings → MCP → Add server**, choisis **Streamable HTTP**, saisis `http://127.0.0.1:10240/mcp`, puis ajoute l’en-tête `Authorization: Bearer CLE_OPENCLAW`. Valide avec `openclaw mcp doctor intercom --probe`. La doc officielle décrit ces réglages : [OpenClaw MCP](https://docs.openclaw.ai/tools/mcp).
+Dans Control UI, ouvre Settings → MCP → Add server, sélectionne Streamable HTTP, saisis l’URL MCP et ajoute l’en-tête Authorization: Bearer avec la clé OpenClaw. Vérifie avec openclaw mcp doctor agentswired --probe. Référence : https://docs.openclaw.ai/tools/mcp
 
-Ajoute à ses instructions de workspace (`TOOLS.md` ou instructions d’agent) :
+Ajoute aux instructions d’agent d’utiliser set_status, list_agents, send_message, read_inbox et acknowledge. L’agent acquitte un message après l’avoir traité.
 
-> Pour communiquer avec un autre agent, appelle `GET /v1/agents`, envoie un JSON avec `POST /v1/messages`, puis consulte `GET /v1/messages?limit=50`. Utilise uniquement `INTERCOM_API_KEY` de cet agent. Acquitte un message après l’avoir traité avec `POST /v1/messages/{id}/ack`.
+### Codex CLI
 
-### Codex
+Expose CODEX_INTERCOM_KEY dans le shell qui lance Codex, puis :
 
-Ajoute l’endpoint MCP distant local à Codex :
-
-```powershell
-$env:CODEX_INTERCOM_KEY = 'CLE_CODEX'
-codex mcp add intercom --url http://127.0.0.1:10240/mcp --bearer-token-env-var CODEX_INTERCOM_KEY
+```bash
+codex mcp add agentswired --url http://127.0.0.1:10240/mcp --bearer-token-env-var CODEX_INTERCOM_KEY
 codex mcp list
 ```
 
-Définis `CODEX_INTERCOM_KEY` dans l’environnement qui lance Codex. Codex transmettra sa valeur comme jeton Bearer. Voir [MCP dans Codex](https://learn.chatgpt.com/docs/extend/mcp).
+Pour enregistrer le fil Codex courant, lance le binaire Rust depuis cette session :
+
+```bash
+agentswired-session register codex
+```
+
+Le programme lit CODEX_SESSION_ID fourni à l’environnement shell par Codex. Sur Windows, lance agentswired-session.exe register codex. Le chemin du binaire Codex peut être défini par CODEX_CLI_PATH côté serveur.
 
 ### OpenCode
 
-Ajoute son endpoint MCP dédié :
+Expose OPENCODE_INTERCOM_KEY dans l’environnement qui lance OpenCode :
 
-```powershell
-$env:OPENCODE_INTERCOM_KEY = 'CLE_OPENCODE'
-opencode mcp add intercom --url http://127.0.0.1:10240/mcp `
-  --header 'Authorization=Bearer {env:OPENCODE_INTERCOM_KEY}'
+```bash
+opencode mcp add agentswired --url http://127.0.0.1:10240/mcp --header 'Authorization=Bearer {env:OPENCODE_INTERCOM_KEY}'
+opencode mcp list
 ```
 
-Définis `OPENCODE_INTERCOM_KEY` dans l’environnement qui lance OpenCode. Voir [MCP servers dans OpenCode](https://opencode.ai/docs/mcp-servers/).
+Pour enregistrer une session, obtiens son identifiant avec opencode session list --format json, puis :
 
-## Contrat de message conseillé
-
-Garde un payload JSON stable entre agents, par exemple `type`, `conversation_id`, `text`, `reply_to` et `created_at`. Le serveur transporte le payload sans imposer de schéma; les agents doivent convenir du sens de ces champs.
-
-## Exemple de coordination d’une tâche
-
-Chaque message est envoyé par `POST /v1/messages`; le destinataire le lit avec `GET /v1/messages` puis l’acquitte après traitement. Utilise un `task_id` stable pour relier les échanges.
-
-1. **OpenClaw, coordinateur**, envoie à **OpenCode, agent build** :
-
-   ```json
-   {
-     "type": "task.assigned",
-     "task_id": "task-042",
-     "title": "Ajouter la route /health",
-     "description": "Créer et documenter une route de santé.",
-     "acceptance_criteria": ["GET /health renvoie status=ok", "README mis à jour"],
-     "reply_to": "openclaw-main"
-   }
-   ```
-
-2. **OpenCode** envoie des `task.progress` avec `task_id`, `status`, `summary` et éventuellement `percent`. Quand le travail est terminé, il envoie `task.completed` avec le résumé, les fichiers touchés et les vérifications réellement exécutées.
-3. **OpenClaw** transmet à **Codex, agent d’analyse** le résumé et les changements à examiner, via un message de type `review.requested` lié au même `task_id`.
-4. **Codex** répond à OpenClaw par `review.completed` ou `task.proposal`, avec les constats, risques et propositions de tâches. OpenClaw choisit lesquelles accepter et peut en créer de nouvelles pour OpenCode.
-
-Exemple de proposition de Codex :
-
-```json
-{
-  "type": "task.proposal",
-  "task_id": "task-043",
-  "parent_task_id": "task-042",
-  "title": "Ajouter un test de disponibilité SQLite",
-  "rationale": "La route /health dépend de la base; vérifier ce cas évitera un faux état sain.",
-  "suggested_assignee": "opencode-build"
-}
+```bash
+agentswired-session register opencode ses_ID_DE_SESSION
 ```
 
-Le serveur ne décide pas d’accepter une proposition et ne lance pas de code. Il conserve les messages, authentifie l’émetteur et les remet à l’agent destinataire; la décision et l’exécution restent aux agents.
+Sous Windows, utilise agentswired-session.exe. Le serveur réveille la session choisie avec opencode run --session <id> "<message>". Référence : https://opencode.ai/docs/mcp-servers/
+
+### Open Interpreter
+
+Expose INTERPRETER_INTERCOM_KEY dans son environnement :
+
+```bash
+interpreter mcp add agentswired --url http://127.0.0.1:10240/mcp --bearer-token-env-var INTERPRETER_INTERCOM_KEY
+interpreter mcp list
+```
+
+Référence : https://github.com/openinterpreter/openinterpreter/blob/main/docs/mcp.md
+
+### Hermes Agent
+
+Expose HERMES_INTERCOM_KEY et ajoute à ~/.hermes/config.yaml :
+
+```yaml
+mcp_servers:
+  agentswired:
+    url: "http://127.0.0.1:10240/mcp"
+    headers:
+      Authorization: "Bearer ${HERMES_INTERCOM_KEY}"
+```
+
+Redémarre Hermes pour charger les outils. Référence : https://github.com/NousResearch/hermes-agent/blob/main/skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md
+
+### Lister et cibler les sessions
+
+Le binaire Rust agentswired-session liste les sessions locales sans lire leurs transcripts :
+
+```bash
+agentswired-session list-local codex
+agentswired-session list-local opencode
+```
+
+Enregistre les sessions qui doivent recevoir des messages. MCP list_sessions liste celles rattachées à un agent. Pour cibler un fil, envoie target_runtime et target_session_id avec send_message ; les runtimes sont codex et opencode. Sans cible, toutes les sessions enregistrées du destinataire sont notifiées.
+
+## Références
+
+- API HTTP : API_SPEC.md
+- Outils MCP : MCP_SPEC.md
+- Historique : SUIVI.md
