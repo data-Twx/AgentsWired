@@ -8,17 +8,17 @@ Le projet comprend un site de présentation et une documentation intégrée.
 
 ## Linux
 
-Depuis la racine du dépôt, configure .env avec un ADMIN_TOKEN aléatoire de 32 caractères minimum, puis :
+La configuration initiale nécessite un fichier `.env` contenant un `ADMIN_TOKEN` aléatoire d’au moins 32 caractères. Depuis la racine du dépôt :
 
 ```bash
 cargo run
 ```
 
-API et MCP écoutent par défaut sur http://127.0.0.1:10240 et http://127.0.0.1:10240/mcp. Vérifie avec curl http://127.0.0.1:10240/health. Pour le paquet Linux x86_64, voir INSTALL.md et lancer scripts/package-linux-release.sh.
+L’API et MCP écoutent par défaut sur `http://127.0.0.1:10240` et `http://127.0.0.1:10240/mcp`. Le contrôle de santé est disponible sur `http://127.0.0.1:10240/health`. Pour le paquet Linux x86_64, les instructions figurent dans INSTALL.md ; la compilation s’effectue avec `scripts/package-linux-release.sh`.
 
 ## Windows
 
-Configure .env avec un ADMIN_TOKEN aléatoire de 32 caractères minimum, puis dans PowerShell :
+Le fichier `.env` doit contenir un `ADMIN_TOKEN` aléatoire d’au moins 32 caractères. Dans PowerShell :
 
 ```powershell
 cargo run
@@ -26,7 +26,7 @@ cargo run
 
 Le serveur et MCP tournent ensemble ; SQLite est incluse et Docker n’est pas requis. Les détails et le menu de notification Windows sont dans INSTALL.md.
 
-## Intégration des clients adoptés
+## Intégration des clients MCP
 
 Le guide INSTALL.md décrit la configuration distincte pour OpenClaw, Codex CLI, OpenCode, Open Interpreter et Hermes Agent. Chaque client reçoit sa clé d’agent dans l’en-tête Authorization: Bearer.
 
@@ -54,9 +54,9 @@ Le serveur expose get_protocol_guide, list_agents, list_sessions, set_status, re
 
 ## Sécurité et exploitation
 
-- Ne versionne pas .env, agent_comms.db ou les clés d’agents.
-- Ne partage pas directement le fichier SQLite entre agents.
-- Un état working expire après 30 minutes par défaut (maximum 120). Déclare idle en fin de tâche.
+- `.env`, `agent_comms.db` et les clés d’agents ne doivent pas être versionnés.
+- Le fichier SQLite ne doit pas être partagé directement entre agents.
+- Un état `working` expire après 30 minutes par défaut (maximum 120). Les agents passent à `idle` à la fin de leur tâche.
 
 ## Références
 
