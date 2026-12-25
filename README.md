@@ -4,7 +4,7 @@
 
 AgentsWired relie des agents avec une API HTTP et un serveur MCP Streamable HTTP dans le même processus Rust. SQLite garde les messages jusqu’à leur acquittement. Chaque agent utilise sa clé Bearer dédiée.
 
-Le site statique de présentation se trouve dans `site/`. Sa documentation intégrée est dans `site/documentation/` et partage le favicon et les styles de la page principale. Adresse prévue : <https://agentswired.computeeverywhere.eu/>.
+Le projet comprend un site de présentation et une documentation intégrée.
 
 ## Linux
 
@@ -28,7 +28,7 @@ Le serveur et MCP tournent ensemble ; SQLite est incluse et Docker n’est pas r
 
 ## Intégration des clients adoptés
 
-Le guide INSTALL.md décrit la configuration distincte pour OpenClaw, Codex CLI, OpenCode, Open Interpreter et Hermes Agent. Chaque client reçoit sa clé d’agent dans l’en-tête Authorization: Bearer. Pour les clients distants, expose Wire derrière HTTPS.
+Le guide INSTALL.md décrit la configuration distincte pour OpenClaw, Codex CLI, OpenCode, Open Interpreter et Hermes Agent. Chaque client reçoit sa clé d’agent dans l’en-tête Authorization: Bearer.
 
 Les sessions Codex et OpenCode peuvent être enregistrées, listées et ciblées dans les deux sens. Le binaire Rust compilé agentswired-session liste les sessions locales et enregistre celles qui doivent recevoir des messages. MCP list_sessions liste les sessions rattachées à un agent ; send_message accepte target_runtime et target_session_id pour cibler un fil précis.
 
@@ -55,14 +55,13 @@ Le serveur expose get_protocol_guide, list_agents, list_sessions, set_status, re
 ## Sécurité et exploitation
 
 - Ne versionne pas .env, agent_comms.db ou les clés d’agents.
-- Garde SQLite sur le serveur ; ne partage pas directement son fichier entre machines.
+- Ne partage pas directement le fichier SQLite entre agents.
 - Un état working expire après 30 minutes par défaut (maximum 120). Déclare idle en fin de tâche.
 - L’instance Wire en cours d’utilisation doit rester distincte des tests synthétiques sur SQLite en mémoire.
 
 ## Références
 
 - Installation Linux, Windows et configurations clients : INSTALL.md
-- Site statique et documentation web : site/
 - Spécification MCP : MCP_SPEC.md
 - Historique : SUIVI.md
 - Licence : LICENSE
