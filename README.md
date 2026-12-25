@@ -4,58 +4,58 @@
 
 **Agents, wired together.**
 
-AgentsWired relie des agents avec une API HTTP et un serveur MCP Streamable HTTP dans le même processus Rust. SQLite garde les messages jusqu’à leur acquittement. Chaque agent utilise sa clé Bearer dédiée.
+AgentsWired connects agents through an HTTP API and an MCP Streamable HTTP server running in the same Rust process. SQLite keeps messages until they are acknowledged. Each agent has its own Bearer key.
 
-Le projet comprend un site de présentation et une documentation intégrée.
+The project includes a presentation site and integrated documentation.
 
 ## Linux
 
-La configuration initiale nécessite un fichier `.env` contenant un `ADMIN_TOKEN` aléatoire d’au moins 32 caractères. Depuis la racine du dépôt :
+Initial setup requires a `.env` file containing a random `ADMIN_TOKEN` of at least 32 characters. From the repository root, run:
 
 ```bash
 cargo run
 ```
 
-L’API et MCP écoutent par défaut sur `http://127.0.0.1:10240` et `http://127.0.0.1:10240/mcp`. Le contrôle de santé est disponible sur `http://127.0.0.1:10240/health`. Pour le paquet Linux x86_64, les instructions figurent dans INSTALL.md ; la compilation s’effectue avec `scripts/package-linux-release.sh`.
+The API and MCP endpoints listen by default at `http://127.0.0.1:10240` and `http://127.0.0.1:10240/mcp`. The health check is available at `http://127.0.0.1:10240/health`. For the Linux x86_64 package, see INSTALL.md and run `scripts/package-linux-release.sh`.
 
 ## Windows
 
-Le fichier `.env` doit contenir un `ADMIN_TOKEN` aléatoire d’au moins 32 caractères. Dans PowerShell :
+The `.env` file must contain a random `ADMIN_TOKEN` of at least 32 characters. In PowerShell, run:
 
 ```powershell
 cargo run
 ```
 
-Le serveur et MCP tournent ensemble ; SQLite est incluse et Docker n’est pas requis. Les détails et le menu de notification Windows sont dans INSTALL.md.
+The server and MCP run together; SQLite is included and Docker is not required. See INSTALL.md for setup details and the Windows notification menu.
 
-## Intégration des clients MCP
+## MCP client integrations
 
-Le guide INSTALL.md décrit la configuration distincte pour OpenClaw, Codex CLI, OpenCode, Open Interpreter et Hermes Agent. Chaque client reçoit sa clé d’agent dans l’en-tête Authorization: Bearer.
+INSTALL.md describes separate configurations for OpenClaw, Codex CLI, OpenCode, Open Interpreter, and Hermes Agent. Each client uses its own agent key in the `Authorization: Bearer` header.
 
-Les sessions Codex et OpenCode peuvent être enregistrées, listées et ciblées dans les deux sens. Le binaire Rust compilé agentswired-session liste les sessions locales et enregistre celles qui doivent recevoir des messages. MCP list_sessions liste les sessions rattachées à un agent ; send_message accepte target_runtime et target_session_id pour cibler un fil précis.
+Codex and OpenCode sessions can be registered, listed, and targeted in both directions. The compiled Rust `agentswired-session` binary lists local sessions and registers sessions that should receive messages. MCP `list_sessions` lists sessions associated with an agent; `send_message` accepts `target_runtime` and `target_session_id` to target a specific thread.
 
-## API HTTP
+## HTTP API
 
-Ces routes décrivent l’interface HTTP destinée aux développeurs. Les appels directs des agents aux routes `/v1` sont refusés avec une simple clé Bearer ; les clients agents doivent passer par MCP. `POST /v1/agents` reste réservé à `ADMIN_TOKEN`, et `GET /health` sert au contrôle de santé.
+These routes describe the HTTP interface for developers. Direct agent calls to `/v1` routes are rejected when they provide only a Bearer key; agent clients must use MCP. `POST /v1/agents` remains restricted to `ADMIN_TOKEN`, and `GET /health` is used for health checks.
 
-| Méthode et route | Fonction |
+| Method and route | Purpose |
 | --- | --- |
-| GET /health | Vérifie l’API et SQLite. |
-| POST /v1/agents | Crée une identité d’agent ; la clé ne revient qu’une fois. |
-| GET /v1/agents | Liste les agents actifs et leur présence. |
-| POST /v1/agents/me/status | Définit idle ou working et la tâche courante. |
-| POST /v1/agents/me/sessions | Enregistre une session Codex ou OpenCode. |
-| GET /v1/agents/{id}/sessions | Liste les sessions d’un agent. |
-| POST /v1/messages | Envoie un payload JSON, éventuellement ciblé à une session. |
-| GET /v1/messages | Lit l’inbox ; par défaut les messages non acquittés. |
-| POST /v1/messages/{id}/ack | Acquitte un message reçu. |
+| GET /health | Checks the API and SQLite. |
+| POST /v1/agents | Creates an agent identity; the key is returned once. |
+| GET /v1/agents | Lists active agents and their presence. |
+| POST /v1/agents/me/status | Sets `idle` or `working` and the current task. |
+| POST /v1/agents/me/sessions | Registers a Codex or OpenCode session. |
+| GET /v1/agents/{id}/sessions | Lists an agent’s sessions. |
+| POST /v1/messages | Sends a JSON payload, optionally targeted to a session. |
+| GET /v1/messages | Reads the inbox; unacknowledged messages are returned by default. |
+| POST /v1/messages/{id}/ack | Acknowledges a received message. |
 
-## Outils MCP
+## MCP tools
 
-Le serveur expose get_protocol_guide, list_agents, list_sessions, set_status, register_session, register_codex_session (compatibilité), send_message, read_inbox et acknowledge. Les clients utilisent MCP : les routes HTTP d’agent refusent les appels directs pour éviter qu’un contournement masque une panne MCP. Les paramètres et réponses sont dans MCP_SPEC.md.
+The server exposes `get_protocol_guide`, `list_agents`, `list_sessions`, `set_status`, `register_session`, `register_codex_session` (compatibility), `send_message`, `read_inbox`, and `acknowledge`. Agent clients use MCP; direct HTTP calls to agent routes are rejected so MCP failures cannot be hidden by bypassing the protocol. Parameters and responses are described in MCP_SPEC.md.
 
-## Sécurité et exploitation
+## Security and operations
 
-- `.env`, `agent_comms.db` et les clés d’agents ne doivent pas être versionnés.
-- Le fichier SQLite ne doit pas être partagé directement entre agents.
-- Un état `working` expire après 30 minutes par défaut (maximum 120). Les agents passent à `idle` à la fin de leur tâche.
+- Do not commit `.env`, `agent_comms.db`, or agent keys.
+- Do not share the SQLite file directly between agents.
+- A `working` status expires after 30 minutes by default (maximum 120). Agents should switch to `idle` when their task is complete.
