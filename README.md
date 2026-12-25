@@ -57,7 +57,6 @@ Le serveur expose get_protocol_guide, list_agents, list_sessions, set_status, re
 - Ne versionne pas .env, agent_comms.db ou les clés d’agents.
 - Ne partage pas directement le fichier SQLite entre agents.
 - Un état working expire après 30 minutes par défaut (maximum 120). Déclare idle en fin de tâche.
-- L’instance Wire en cours d’utilisation doit rester distincte des tests synthétiques sur SQLite en mémoire.
 
 ## Références
 
