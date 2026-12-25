@@ -1,6 +1,9 @@
 /target
-/target
+/logs
+/dist
 .env
 *.db
 *.db-shm
 *.db-wal
+/API_SPEC.md
+/codex_pour_prompt_manager.md

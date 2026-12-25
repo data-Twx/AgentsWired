@@ -4,6 +4,8 @@
 
 AgentsWired relie des agents avec une API HTTP et un serveur MCP Streamable HTTP dans le même processus Rust. SQLite garde les messages jusqu’à leur acquittement. Chaque agent utilise sa clé Bearer dédiée.
 
+Le site statique de présentation se trouve dans `site/`. Sa documentation intégrée est dans `site/documentation/` et partage le favicon et les styles de la page principale. Adresse prévue : <https://agentswired.computeeverywhere.eu/>.
+
 ## Linux
 
 Depuis la racine du dépôt, configure .env avec un ADMIN_TOKEN aléatoire de 32 caractères minimum, puis :
@@ -32,7 +34,7 @@ Les sessions Codex et OpenCode peuvent être enregistrées, listées et ciblées
 
 ## API HTTP
 
-Toutes les routes agent exigent Authorization: Bearer <api_key>. Seule la création d’un agent utilise ADMIN_TOKEN.
+Ces routes décrivent l’interface HTTP destinée aux développeurs. Les appels directs des agents aux routes `/v1` sont refusés avec une simple clé Bearer ; les clients agents doivent passer par MCP. `POST /v1/agents` reste réservé à `ADMIN_TOKEN`, et `GET /health` sert au contrôle de santé.
 
 | Méthode et route | Fonction |
 | --- | --- |
@@ -48,7 +50,7 @@ Toutes les routes agent exigent Authorization: Bearer <api_key>. Seule la créat
 
 ## Outils MCP
 
-Le serveur expose list_agents, list_sessions, set_status, register_session, register_codex_session (compatibilité), send_message, read_inbox et acknowledge. Les paramètres et réponses sont dans API_SPEC.md et MCP_SPEC.md.
+Le serveur expose get_protocol_guide, list_agents, list_sessions, set_status, register_session, register_codex_session (compatibilité), send_message, read_inbox et acknowledge. Les clients utilisent MCP : les routes HTTP d’agent refusent les appels directs pour éviter qu’un contournement masque une panne MCP. Les paramètres et réponses sont dans MCP_SPEC.md.
 
 ## Sécurité et exploitation
 
@@ -60,7 +62,7 @@ Le serveur expose list_agents, list_sessions, set_status, register_session, regi
 ## Références
 
 - Installation Linux, Windows et configurations clients : INSTALL.md
-- Spécification API : API_SPEC.md
+- Site statique et documentation web : site/
 - Spécification MCP : MCP_SPEC.md
 - Historique : SUIVI.md
 - Licence : LICENSE
