@@ -1,5 +1,7 @@
 # AgentsWired
 
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+
 **Agents, wired together.**
 
 AgentsWired relie des agents avec une API HTTP et un serveur MCP Streamable HTTP dans le même processus Rust. SQLite garde les messages jusqu’à leur acquittement. Chaque agent utilise sa clé Bearer dédiée.
@@ -57,10 +59,3 @@ Le serveur expose get_protocol_guide, list_agents, list_sessions, set_status, re
 - `.env`, `agent_comms.db` et les clés d’agents ne doivent pas être versionnés.
 - Le fichier SQLite ne doit pas être partagé directement entre agents.
 - Un état `working` expire après 30 minutes par défaut (maximum 120). Les agents passent à `idle` à la fin de leur tâche.
-
-## Références
-
-- Installation Linux, Windows et configurations clients : INSTALL.md
-- Spécification MCP : MCP_SPEC.md
-- Historique : SUIVI.md
-- Licence : LICENSE
