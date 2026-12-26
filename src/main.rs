@@ -33,6 +33,7 @@ struct AppState {
     internal_mcp_token: String,
     codex_cli_path: String,
     opencode_cli_path: String,
+    interpreter_cli_path: String,
     codex_session_index_path: Option<PathBuf>,
 }
 
@@ -571,25 +572,37 @@ async fn list_local_codex_sessions(
     Ok(Json(sessions))
 }
 
-fn queue_session_wakeup(cli_path: String, runtime: String, session_id: String) {
-    const REMINDER: &str = "AgentsWired : Un nouveau message du Wire t’attend. Consulte read_inbox et traite-le selon les consignes de cette session.";
+fn session_wakeup_command(cli_path: &str, runtime: &str, session_id: &str) -> Option<Command> {
+    let reminder = format!(
+        "AgentsWired : un nouveau Wire t’attend. Appelle read_inbox(runtime={runtime}, session_id={session_id}), traite le message puis acknowledge."
+    );
     let mut command = Command::new(cli_path);
-    match runtime.as_str() {
+    match runtime {
         "codex" => {
             command.args([
                 "queue",
                 "--thread",
-                &session_id,
+                session_id,
                 "--message",
-                REMINDER,
+                &reminder,
                 "--resume",
             ]);
         }
         "opencode" => {
-            command.args(["run", "--session", &session_id, REMINDER]);
+            command.args(["run", "--session", session_id, &reminder]);
         }
-        _ => return,
+        "interpreter" => {
+            command.args(["queue", "--thread", session_id, "--message", &reminder]);
+        }
+        _ => return None,
     }
+    Some(command)
+}
+
+fn queue_session_wakeup(cli_path: String, runtime: String, session_id: String) {
+    let Some(mut command) = session_wakeup_command(&cli_path, &runtime, &session_id) else {
+        return;
+    };
     match command.output() {
         Ok(output) if output.status.success() => {
             tracing::info!(%runtime, %session_id, "agent session reminder queued");
@@ -631,6 +644,24 @@ fn codex_cli_path() -> String {
 #[cfg(not(windows))]
 fn codex_cli_path() -> String {
     env::var("CODEX_CLI_PATH").unwrap_or_else(|_| "codex".into())
+}
+
+fn interpreter_cli_path() -> String {
+    if let Ok(path) = env::var("INTERPRETER_CLI_PATH") {
+        return path;
+    }
+    if let Ok(home) = env::var("HOME").or_else(|_| env::var("USERPROFILE")) {
+        let binary = if cfg!(windows) {
+            "interpreter.exe"
+        } else {
+            "interpreter"
+        };
+        let local_path = PathBuf::from(home).join(".local/bin").join(binary);
+        if local_path.is_file() {
+            return local_path.to_string_lossy().into_owned();
+        }
+    }
+    "interpreter".into()
 }
 
 async fn send_message(
@@ -693,6 +724,12 @@ async fn send_message(
             }
             "opencode" => {
                 let cli_path = state.opencode_cli_path.clone();
+                tokio::task::spawn_blocking(move || {
+                    queue_session_wakeup(cli_path, runtime, session_id)
+                });
+            }
+            "interpreter" => {
+                let cli_path = state.interpreter_cli_path.clone();
                 tokio::task::spawn_blocking(move || {
                     queue_session_wakeup(cli_path, runtime, session_id)
                 });
@@ -783,6 +820,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         internal_mcp_token: internal_mcp_token.clone(),
         codex_cli_path: codex_cli_path(),
         opencode_cli_path: env::var("OPENCODE_CLI_PATH").unwrap_or_else(|_| "opencode".into()),
+        interpreter_cli_path: interpreter_cli_path(),
         codex_session_index_path: codex_session_index_path(),
     };
     let app = Router::new()
@@ -839,6 +877,7 @@ mod tests {
             internal_mcp_token: "synthetic-internal-token".into(),
             codex_cli_path: "/no-such-codex-binary-in-tests".into(),
             opencode_cli_path: "/no-such-opencode-binary-in-tests".into(),
+            interpreter_cli_path: "/no-such-interpreter-binary-in-tests".into(),
             codex_session_index_path: None,
         }
     }
@@ -1138,6 +1177,26 @@ mod tests {
             .expect("a different polling session should be able to check its inbox");
             assert!(other_session.is_empty());
         }
+    }
+
+    #[test]
+    fn interpreter_wakeup_queues_a_session_specific_mcp_reminder() {
+        let command = session_wakeup_command(
+            "/usr/bin/interpreter",
+            "interpreter",
+            "interpreter-session-123",
+        )
+        .expect("Interpreter should have a direct session wake command");
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            &args[..4],
+            ["queue", "--thread", "interpreter-session-123", "--message"]
+        );
+        assert!(args[4].contains("runtime=interpreter"));
+        assert!(args[4].contains("session_id=interpreter-session-123"));
     }
 
     #[tokio::test]

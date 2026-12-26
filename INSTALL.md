@@ -171,7 +171,7 @@ agentswired-session list-local codex
 agentswired-session list-local opencode
 ```
 
-Les fils Codex présents dans le catalogue local apparaissent dans MCP list_sessions avec leur nom et peuvent être ciblés directement. `set_session_status` enregistre automatiquement les sessions des runtimes Codex, OpenCode, Interpreter, Hermes et OpenClaw. Pour cibler une session, envoie target_runtime et target_session_id avec send_message. Sans cible, les clients Codex/OpenCode enregistrés sont réveillés; les autres runtimes lisent les messages par polling MCP.
+Les fils Codex présents dans le catalogue local apparaissent dans MCP list_sessions avec leur nom et peuvent être ciblés directement. `set_session_status` enregistre automatiquement les sessions des runtimes Codex, OpenCode, Interpreter, Hermes et OpenClaw. Pour cibler une session, envoie target_runtime et target_session_id avec send_message. Le Wire réveille directement Codex/OpenCode/Interpreter; Hermes et OpenClaw lisent par polling MCP.
 
 ### Présence et choix d’une session
 

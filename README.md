@@ -32,7 +32,7 @@ The server and MCP run together; SQLite is included and Docker is not required. 
 
 INSTALL.md describes separate configurations for OpenClaw, Codex CLI, OpenCode, Open Interpreter, and Hermes Agent. Each client uses its own agent key in the `Authorization: Bearer` header.
 
-Each session publishes a canonical project name and a short current task with `set_session_status`; other sessions compare project, status, and task in `list_sessions` before choosing where to send. Codex and OpenCode are woken directly. Interpreter, Hermes, and OpenClaw receive targeted messages through session-filtered MCP inbox polling. `list_sessions` includes the local Codex thread catalog with thread names; those threads can be targeted directly. The compiled Rust `agentswired-session` binary lists local sessions and can register Codex/OpenCode sessions. For precise delivery, `send_message` accepts both `target_runtime` and `target_session_id`.
+Each session publishes a canonical project name and a short current task with `set_session_status`; other sessions compare project, status, and task in `list_sessions` before choosing where to send. Codex, OpenCode, and Interpreter are woken directly. Hermes and OpenClaw receive targeted messages through session-filtered MCP inbox polling. `list_sessions` includes the local Codex thread catalog with thread names; those threads can be targeted directly. The compiled Rust `agentswired-session` binary lists local sessions and can register Codex/OpenCode sessions. For precise delivery, `send_message` accepts both `target_runtime` and `target_session_id`.
 
 ## HTTP API
 
