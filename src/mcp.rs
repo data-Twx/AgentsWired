@@ -17,9 +17,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const MCP_MOTD: &str = "Bienvenue dans AgentsWired. Utilise uniquement MCP pour communiquer ; ne contourne jamais un outil en appelant directement les routes HTTP /v1.\n\
-Outils : get_protocol_guide(client) donne la routine propre à ton client ; list_agents et list_sessions(agent_id) aident à choisir le destinataire. Pour un agent Codex, list_sessions inclut aussi le catalogue local des fils Codex, avec leur nom et date.\n\
+Outils : get_protocol_guide(client) donne la routine propre à ton client ; set_session_status(runtime, session_id, status, project, current_task) décrit ton activité propre à cette session. set_status(project, current_task) donne le contexte des clients sans identifiant de session ciblable. list_agents et list_sessions(agent_id) aident à choisir le destinataire selon son projet, son état et sa tâche. Pour un agent Codex, list_sessions inclut aussi le catalogue local des fils Codex, avec leur nom et date.\n\
 Ciblage : appelle send_message avec recipient_id et payload ; pour viser une session précise, ajoute target_runtime (codex ou opencode) et target_session_id avec les identifiants exacts renvoyés par list_sessions. Les fils du catalogue local Codex peuvent être ciblés directement; une session OpenCode doit être enregistrée. Renseigne toujours les deux champs ensemble.\n\
-Routine : set_status(working), choisis l’agent et la session, envoie avec send_message, consulte read_inbox, traite le message puis acknowledge, et termine par set_status(idle). Si un fil Codex local manque au catalogue, enregistre-le depuis son client. Si une session OpenCode manque, fais-la enregistrer par son client. Si un outil MCP échoue, signale l’erreur et attends le dépannage au lieu d’utiliser l’API HTTP.";
+Routine : au début, appelle set_status(working, project, current_task); Codex/OpenCode publient aussi set_session_status pour chaque thread/session. À la fin, marque la session idle si elle est ciblable et termine par set_status(idle). Avant de démarrer ou d’envoyer, consulte list_sessions : si une session travaille sur le même projet et une tâche qui se chevauche, contacte ce fil pour coordonner; sinon, inutile d’envoyer un message. S’il n’y a pas de session adaptée, envoie à l’agent sans cible. Lis read_inbox, traite puis acknowledge. Si un outil MCP échoue, signale l’erreur et attends le dépannage au lieu d’utiliser l’API HTTP.";
 
 #[derive(Clone)]
 struct Intercom {
@@ -52,6 +52,7 @@ struct AckArgs {
 #[derive(Deserialize, JsonSchema)]
 struct StatusArgs {
     status: String,
+    project: Option<String>,
     current_task: Option<String>,
     lease_minutes: Option<i64>,
 }
@@ -63,6 +64,15 @@ struct CodexSessionArgs {
 struct RegisterSessionArgs {
     runtime: String,
     session_id: String,
+}
+#[derive(Deserialize, JsonSchema)]
+struct SessionStatusArgs {
+    runtime: String,
+    session_id: String,
+    status: String,
+    project: Option<String>,
+    current_task: Option<String>,
+    lease_minutes: Option<i64>,
 }
 #[derive(Deserialize, JsonSchema)]
 struct ProtocolGuideArgs {
@@ -151,6 +161,11 @@ fn merge_local_codex_sessions(sessions: &mut Value, local: &Value) {
         {
             row["thread_name"] = local_session["thread_name"].clone();
             row["local_catalog"] = json!(true);
+            row["status"] = local_session["status"].clone();
+            row["project"] = local_session["project"].clone();
+            row["current_task"] = local_session["current_task"].clone();
+            row["activity_updated_at"] = local_session["activity_updated_at"].clone();
+            row["expires_at"] = local_session["expires_at"].clone();
         } else {
             rows.push(json!({
                 "runtime":"codex",
@@ -158,7 +173,12 @@ fn merge_local_codex_sessions(sessions: &mut Value, local: &Value) {
                 "thread_name":local_session["thread_name"],
                 "updated_at":local_session["updated_at"],
                 "registered":false,
-                "local_catalog":true
+                "local_catalog":true,
+                "status":local_session["status"],
+                "project":local_session["project"],
+                "current_task":local_session["current_task"],
+                "activity_updated_at":local_session["activity_updated_at"],
+                "expires_at":local_session["expires_at"]
             }));
         }
     }
@@ -176,19 +196,19 @@ impl Intercom {
         let client = args.client.trim().to_ascii_lowercase();
         let guide = match client.as_str() {
             "opencode" => {
-                "Routine AgentsWired pour OpenCode : au début, set_status(working); utilise list_agents puis list_sessions(agent_id) pour choisir l’agent et son fil. Pour codex-main, la liste inclut les fils Codex locaux avec leur nom, y compris ceux pas encore enregistrés. Pour OpenCode, la session doit être enregistrée par son client avec register_session(runtime=opencode, session_id=<id>). Envoie avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>) pour viser exactement le fil choisi; renseigne ensemble les deux champs cible. Lis read_inbox, traite puis acknowledge, et termine par set_status(idle). En cas d’échec MCP, rapporte-le et attends le dépannage; n’appelle pas les routes HTTP /v1."
+                "Routine AgentsWired pour OpenCode : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>) et set_session_status(runtime=opencode, session_id=<ID de la session courante>, status=working, project=<même nom>, current_task=<même tâche>). Utilise list_agents puis list_sessions(agent_id) pour voir quelle session travaille sur le même projet et choisir où envoyer. Pour codex-main, la liste inclut les fils Codex locaux avec leur nom et leur activité. Cible avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>). À la fin, marque ta session idle avec set_session_status et ton agent idle avec set_status. Si tu ne trouves pas de session adaptée, envoie à l’agent sans cible. En cas d’échec MCP, signale-le et attends le dépannage; n’appelle pas les routes HTTP /v1."
             }
             "codex" => {
-                "Routine AgentsWired pour Codex CLI : au début, set_status(working); utilise list_agents puis list_sessions(agent_id) pour choisir un destinataire et une session. Les fils locaux apparaissent dans le catalogue; une session Codex absente du catalogue peut s’enregistrer depuis son fil avec agentswired-session register codex [thread_id]. Envoie avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>) pour viser exactement une session; renseigne ensemble les deux champs cible. Lis read_inbox, traite puis acknowledge, et termine par set_status(idle). En cas d’échec MCP, rapporte-le et n’utilise pas les routes HTTP /v1 en secours."
+                "Routine AgentsWired pour Codex CLI : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>) et set_session_status(runtime=codex, session_id=<UUID du thread courant>, status=working, project=<même nom>, current_task=<même tâche>). Utilise list_agents puis list_sessions(agent_id) pour voir quelle session travaille sur le même projet et choisir où envoyer. Les fils Codex locaux apparaissent dans le catalogue avec leur activité. Cible avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>). À la fin, marque ta session idle avec set_session_status et ton agent idle avec set_status. Si tu ne trouves pas de session adaptée, envoie à l’agent sans cible. En cas d’échec MCP, rapporte-le et n’utilise pas les routes HTTP /v1 en secours."
             }
             "interpreter" => {
-                "Routine AgentsWired pour Open Interpreter : au début, set_status(working); utilise list_agents et send_message; consulte read_inbox et acquitte après traitement; termine par set_status(idle). Interpreter reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
+                "Routine AgentsWired pour Open Interpreter : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>); consulte list_agents/list_sessions avant un envoi pour savoir qui travaille sur le même projet. Utilise send_message, consulte read_inbox et acquitte après traitement; termine par set_status(idle). Interpreter reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
             }
             "hermes" => {
-                "Routine AgentsWired pour Hermes Agent : au début, set_status(working); utilise list_agents et send_message; consulte read_inbox et acquitte après traitement; termine par set_status(idle). Hermes reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
+                "Routine AgentsWired pour Hermes Agent : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>); consulte list_agents/list_sessions avant un envoi pour savoir qui travaille sur le même projet. Utilise send_message, consulte read_inbox et acquitte après traitement; termine par set_status(idle). Hermes reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
             }
             "openclaw" => {
-                "Routine AgentsWired pour OpenClaw : au début, set_status(working); utilise list_agents, list_sessions et send_message; consulte read_inbox, traite puis acknowledge; termine par set_status(idle). Si MCP échoue, rapporte l’erreur et n’utilise pas l’API HTTP en secours."
+                "Routine AgentsWired pour OpenClaw : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>); utilise list_agents, list_sessions et send_message pour choisir la session qui travaille sur le projet concerné; consulte read_inbox, traite puis acknowledge; termine par set_status(idle). Si MCP échoue, rapporte l’erreur et n’utilise pas l’API HTTP en secours."
             }
             _ => {
                 return Err(McpError::invalid_params(
@@ -200,7 +220,9 @@ impl Intercom {
         Self::result(json!({"client":client,"routine":guide}))
     }
 
-    #[tool(description = "Liste les agents, leurs identifiants et leur état idle/working actuel.")]
+    #[tool(
+        description = "Liste les agents, leur état, leur projet et leur tâche; consulte ensuite list_sessions pour choisir le bon fil du projet."
+    )]
     async fn list_agents(
         &self,
         Extension(parts): Extension<Parts>,
@@ -216,7 +238,7 @@ impl Intercom {
         )
     }
     #[tool(
-        description = "Liste les sessions enregistrées pour un agent. Pour un agent Codex déjà amorcé, inclut tous les threads locaux avec leur nom et date, même non enregistrés; utilise l'ID exact d'un résultat avec send_message pour choisir le thread. Fournis l'UUID de l'agent destinataire."
+        description = "Liste les sessions enregistrées pour un agent avec état, projet et tâche. Pour un agent Codex déjà amorcé, inclut tous les threads locaux avec leur nom et activité, même non enregistrés; compare project/status/current_task puis utilise l'ID exact avec send_message pour choisir le fil. Fournis l'UUID de l'agent destinataire."
     )]
     async fn list_sessions(
         &self,
@@ -241,14 +263,19 @@ impl Intercom {
             .is_some_and(|rows| rows.iter().any(|row| row["runtime"] == "codex"));
         if has_codex_session {
             let local = self
-                .request(reqwest::Method::GET, "/v1/sessions/local/codex", None, key)
+                .request(
+                    reqwest::Method::GET,
+                    &format!("/v1/agents/{agent_id}/sessions/local-codex"),
+                    None,
+                    key,
+                )
                 .await?;
             merge_local_codex_sessions(&mut sessions, &local);
         }
         Self::result(sessions)
     }
     #[tool(
-        description = "Déclare ton état idle ou working. Pour working, ajoute éventuellement current_task; l'état expire après lease_minutes (30 par défaut, maximum 120). Déclare idle quand tu as terminé."
+        description = "Déclare l'état global idle ou working, avec project et current_task pour aider les autres clients à repérer le même projet. L'état expire après lease_minutes (30 par défaut, maximum 120)."
     )]
     async fn set_status(
         &self,
@@ -259,7 +286,32 @@ impl Intercom {
             self.request(
                 reqwest::Method::POST,
                 "/v1/agents/me/status",
-                Some(json!({"status":args.status,"current_task":args.current_task,"lease_minutes":args.lease_minutes})),
+                Some(json!({"status":args.status,"project":args.project,"current_task":args.current_task,"lease_minutes":args.lease_minutes})),
+                Self::bearer(&parts)?,
+            )
+            .await?,
+        )
+    }
+    #[tool(
+        description = "Publie l’activité de cette session pour que les autres sessions choisissent le bon destinataire. Quand status=working, renseigne le projet canonique et une tâche courte. À la fin, utilise status=idle; la tâche est effacée, le projet reste visible. Une session est enregistrée automatiquement."
+    )]
+    async fn set_session_status(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<SessionStatusArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        Self::result(
+            self.request(
+                reqwest::Method::POST,
+                "/v1/agents/me/sessions/status",
+                Some(json!({
+                    "runtime":args.runtime,
+                    "session_id":args.session_id,
+                    "status":args.status,
+                    "project":args.project,
+                    "current_task":args.current_task,
+                    "lease_minutes":args.lease_minutes
+                })),
                 Self::bearer(&parts)?,
             )
             .await?,
@@ -369,8 +421,8 @@ mod tests {
             {"runtime":"opencode","session_id":"ses_registered","updated_at":"2026-12-25T11:00:00Z"}
         ]);
         let local = json!([
-            {"session_id":"registered-thread","thread_name":"Registered thread","updated_at":"2026-12-25T10:00:00Z"},
-            {"session_id":"new-thread","thread_name":"Chosen Codex thread","updated_at":"2026-12-26T14:00:00Z"}
+            {"session_id":"registered-thread","thread_name":"Registered thread","updated_at":"2026-12-25T10:00:00Z","status":"working","project":"AgentsWired","current_task":"Test session routing","activity_updated_at":"2026-12-26T14:00:00Z","expires_at":"2026-12-26T14:30:00Z"},
+            {"session_id":"new-thread","thread_name":"Chosen Codex thread","updated_at":"2026-12-26T14:00:00Z","status":"idle","project":"ComputeEverywhere","current_task":null,"activity_updated_at":null,"expires_at":null}
         ]);
 
         merge_local_codex_sessions(&mut sessions, &local);
@@ -378,10 +430,14 @@ mod tests {
         assert_eq!(sessions.as_array().unwrap().len(), 3);
         assert_eq!(sessions[0]["registered"], true);
         assert_eq!(sessions[0]["thread_name"], "Registered thread");
+        assert_eq!(sessions[0]["project"], "AgentsWired");
+        assert_eq!(sessions[0]["current_task"], "Test session routing");
         assert_eq!(sessions[2]["session_id"], "new-thread");
         assert_eq!(sessions[2]["thread_name"], "Chosen Codex thread");
         assert_eq!(sessions[2]["registered"], false);
         assert_eq!(sessions[2]["local_catalog"], true);
+        assert_eq!(sessions[2]["project"], "ComputeEverywhere");
+        assert_eq!(sessions[2]["status"], "idle");
     }
 }
 

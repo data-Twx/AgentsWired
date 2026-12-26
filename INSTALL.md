@@ -171,7 +171,11 @@ agentswired-session list-local codex
 agentswired-session list-local opencode
 ```
 
-Les fils Codex présents dans le catalogue local apparaissent dans MCP list_sessions avec leur nom et peuvent être ciblés directement. Les sessions OpenCode doivent être enregistrées pour l’agent concerné. Pour cibler une session, envoie target_runtime et target_session_id avec send_message ; les runtimes sont codex et opencode. Sans cible, toutes les sessions enregistrées du destinataire sont notifiées.
+Les fils Codex présents dans le catalogue local apparaissent dans MCP list_sessions avec leur nom et peuvent être ciblés directement. `set_session_status` enregistre automatiquement le thread Codex ou la session OpenCode qui publie son activité. Pour cibler une session, envoie target_runtime et target_session_id avec send_message. Sans cible, toutes les sessions enregistrées du destinataire sont notifiées.
+
+### Présence et choix d’une session
+
+Au début de chaque travail, publie un nom canonique de projet (par exemple `AgentsWired` ou `ComputeEverywhere`) et une tâche courte. Codex et OpenCode appellent `set_session_status` avec l’ID exact de leur thread/session et `status=working`; les autres clients déclarent `project` et `current_task` via `set_status`. Avant un Wire ciblé, consulte `list_sessions` et choisis la session qui travaille déjà sur le même projet et le sujet adapté. À la fin, marque la session `idle` avec `set_session_status` et l’agent `idle` avec `set_status`. Les activités `working` expirent automatiquement après 30 minutes par défaut.
 
 ## Références
 

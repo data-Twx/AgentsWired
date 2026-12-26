@@ -10,13 +10,13 @@
 
 ## Routine de protocole par client
 
-L’outil `get_protocol_guide` retourne la procédure adaptée à `opencode`, `codex`, `interpreter`, `hermes` ou `openclaw`. Tous les clients doivent déclarer leur état avec `set_status`, choisir l’agent et la session via `list_agents`/`list_sessions` quand le ciblage est nécessaire, utiliser `send_message`, puis consulter `read_inbox` et appeler `acknowledge` seulement après traitement. Ils repassent à `idle` à la fin. En cas d’échec MCP, ils rapportent l’erreur et attendent le dépannage.
+L’outil `get_protocol_guide` retourne la procédure adaptée à `opencode`, `codex`, `interpreter`, `hermes` ou `openclaw`. Au début d’un travail, un client déclare son projet et sa tâche avec `set_status`; Codex et OpenCode publient aussi l’activité de chaque thread avec `set_session_status`. Avant de démarrer ou d’envoyer, le client consulte `list_agents` et `list_sessions`. Si une session travaille sur le même projet et sur une tâche qui se chevauche, il la contacte pour coordonner; s’il n’y a pas de chevauchement, aucun message n’est nécessaire. Il choisit le fil adapté pour le ciblage précis, ou envoie à l’agent sans cible s’il ne trouve pas de fil pertinent. Les clients marquent leur état `idle` à la fin, puis consultent `read_inbox` et appellent `acknowledge` seulement après traitement. En cas d’échec MCP, ils rapportent l’erreur et attendent le dépannage.
 
 Codex et OpenCode peuvent enregistrer des sessions pour recevoir des rappels ciblés. Open Interpreter, Hermes et OpenClaw utilisent les outils MCP et consultent leur inbox selon la configuration de leur client.
 
 ## Message d’accueil
 
-À chaque initialisation MCP, AgentsWired fournit un message d’accueil dans les instructions du serveur. Il présente `get_protocol_guide`, `register_session`, `list_sessions` et le ciblage de `send_message`, puis rappelle le cycle `set_status` → `send_message` → `read_inbox` → `acknowledge`. `list_sessions` retourne les sessions enregistrées. Si le destinataire possède une session Codex enregistrée, le serveur y ajoute les fils du catalogue local Codex, avec leur nom et leur date, même s’ils n’ont pas été enregistrés individuellement. Les fils présents dans ce catalogue sont ciblables directement. Les sessions OpenCode doivent être enregistrées par leur client. Pour un envoi ciblé, fournir ensemble `target_runtime` et `target_session_id`, avec les valeurs exactes retournées par `list_sessions`. Les agents doivent utiliser MCP pour leurs opérations et signaler les erreurs sans contourner le protocole par les routes HTTP `/v1`.
+À chaque initialisation MCP, AgentsWired fournit un message d’accueil dans les instructions du serveur. Il rappelle de publier le projet et la tâche de la session, de lire les activités avant un envoi et de choisir le fil adapté. `list_sessions` expose l’état, le projet et la tâche. Si le destinataire possède une session Codex enregistrée, le serveur ajoute les fils du catalogue local Codex, avec leur nom et leur activité, même s’ils n’ont pas été enregistrés individuellement. Les fils présents dans ce catalogue sont ciblables directement. Les sessions OpenCode sont enregistrées automatiquement par `set_session_status`. Pour un envoi ciblé, fournir ensemble `target_runtime` et `target_session_id`, avec les valeurs exactes retournées par `list_sessions`. Les agents utilisent MCP pour leurs opérations et signalent les erreurs sans contourner le protocole par les routes HTTP `/v1`.
 
 ## Outils
 
@@ -24,7 +24,7 @@ Codex et OpenCode peuvent enregistrer des sessions pour recevoir des rappels cib
 
 Entrée : aucune.
 
-Retour : tableau des agents actifs avec leur UUID, nom, date de création, état et tâche courante. L’authentification utilise la clé de l’agent appelant.
+Retour : tableau des agents actifs avec leur UUID, nom, date de création, état, projet et tâche courante. Pour les sessions Codex et OpenCode, consulte `list_sessions` afin de voir l’activité précise par thread.
 
 ### `get_protocol_guide`
 
@@ -37,14 +37,33 @@ Retour : nom du client et routine AgentsWired recommandée. La routine rappelle 
 Entrée :
 
 ```json
-{"status":"working","current_task":"tâche facultative","lease_minutes":30}
+{"status":"working","project":"AgentsWired","current_task":"tâche courte","lease_minutes":30}
 ```
 
 - `status` requis : `idle` ou `working`.
+- `project` facultatif, identifiant canonique du dépôt ou projet, maximum 200 caractères.
 - `current_task` facultatif, maximum 200 caractères.
+- `project` reste visible après le passage à `idle`; la tâche active est retirée.
 - `lease_minutes` facultatif : 30 par défaut, borné de 1 à 120.
 
-Retour : état effectif de l’agent.
+Retour : état effectif de l’agent. Les clients sans session ciblable (par exemple Interpreter et Hermes) déclarent ici leur projet et leur tâche.
+
+### `set_session_status`
+
+Entrée :
+
+```json
+{"runtime":"opencode","session_id":"ses_...","status":"working","project":"AgentsWired","current_task":"Ajouter la présence par session","lease_minutes":30}
+```
+
+- `runtime` vaut `codex` ou `opencode`.
+- `session_id` est l’ID exact du thread ou de la session courante. La session est enregistrée automatiquement.
+- `status` vaut `working` ou `idle`.
+- Pour `working`, `project` et `current_task` sont requis (200 caractères maximum chacun).
+- Pour `idle`, la tâche active est effacée; le dernier projet reste visible.
+- `lease_minutes` expire automatiquement une activité `working` (30 par défaut, maximum 120).
+
+Retour : état et contexte de la session mis à jour.
 
 ### `register_session`
 
@@ -62,7 +81,7 @@ Le binaire Rust `agentswired-session list-local codex` ou `list-local opencode` 
 
 Entrée : `{"agent_id":"UUID"}`.
 
-Retourne les sessions Codex et OpenCode enregistrées pour cet agent, avec runtime, ID et date de mise à jour. Pour un agent Codex, ajoute les fils du catalogue local (nom, ID, date) et indique `registered=false` pour ceux qui n’ont pas été explicitement enregistrés. Tous les fils locaux listés sont ciblables par `send_message`.
+Retourne les sessions Codex et OpenCode enregistrées pour cet agent, avec runtime, ID, état, projet, tâche et dates. Pour un agent Codex, ajoute les fils du catalogue local (nom, ID, date et activité) et indique `registered=false` pour ceux qui n’ont pas été explicitement enregistrés. Tous les fils locaux listés sont ciblables par `send_message`.
 
 ### `send_message`
 

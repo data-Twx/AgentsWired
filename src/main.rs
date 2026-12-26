@@ -16,7 +16,11 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use std::{
-    collections::HashSet, env, fs, io, net::SocketAddr, path::PathBuf, process::Command,
+    collections::{HashMap, HashSet},
+    env, fs, io,
+    net::SocketAddr,
+    path::PathBuf,
+    process::Command,
     str::FromStr,
 };
 use tower_http::trace::TraceLayer;
@@ -80,6 +84,7 @@ struct Agent {
     created_at: DateTime<Utc>,
     status: String,
     current_task: Option<String>,
+    project: Option<String>,
     status_updated_at: Option<DateTime<Utc>>,
 }
 #[derive(Serialize, FromRow)]
@@ -120,6 +125,16 @@ struct InboxQuery {
 struct UpdateAgentStatus {
     status: String,
     current_task: Option<String>,
+    project: Option<String>,
+    lease_minutes: Option<i64>,
+}
+#[derive(Deserialize)]
+struct UpdateSessionStatus {
+    runtime: String,
+    session_id: String,
+    status: String,
+    project: Option<String>,
+    current_task: Option<String>,
     lease_minutes: Option<i64>,
 }
 #[derive(Deserialize)]
@@ -131,9 +146,33 @@ struct AgentSession {
     runtime: String,
     session_id: String,
     updated_at: DateTime<Utc>,
+    status: String,
+    project: Option<String>,
+    current_task: Option<String>,
+    activity_updated_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+}
+#[derive(FromRow)]
+struct SessionActivity {
+    session_id: String,
+    status: String,
+    project: Option<String>,
+    current_task: Option<String>,
+    updated_at: DateTime<Utc>,
+    expires_at: Option<DateTime<Utc>>,
 }
 #[derive(Serialize)]
 struct LocalCodexSession {
+    session_id: String,
+    thread_name: String,
+    updated_at: Option<String>,
+    status: String,
+    project: Option<String>,
+    current_task: Option<String>,
+    activity_updated_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+}
+struct LocalCodexIndexEntry {
     session_id: String,
     thread_name: String,
     updated_at: Option<String>,
@@ -204,7 +243,7 @@ async fn create_agent(
         ));
     }
     let api_key = format!("ag_{}", Uuid::new_v4().simple());
-    let agent = sqlx::query_as::<_, Agent>("INSERT INTO agents (id,name,token_hash) VALUES (?1,?2,?3) ON CONFLICT (name) DO NOTHING RETURNING id,name,created_at,'idle' AS status,NULL AS current_task,NULL AS status_updated_at")
+    let agent = sqlx::query_as::<_, Agent>("INSERT INTO agents (id,name,token_hash) VALUES (?1,?2,?3) ON CONFLICT (name) DO NOTHING RETURNING id,name,created_at,'idle' AS status,NULL AS current_task,NULL AS project,NULL AS status_updated_at")
         .bind(Uuid::new_v4()).bind(name).bind(token_hash(&api_key)).fetch_optional(&state.db).await?.ok_or(ApiError::Conflict)?;
     Ok((StatusCode::CREATED, Json(CreatedAgent { agent, api_key })))
 }
@@ -215,7 +254,7 @@ async fn list_agents(
 ) -> Result<Json<Vec<Agent>>, ApiError> {
     authorize_agent(&state, &headers).await?;
     let agents = sqlx::query_as::<_, Agent>(
-        "SELECT a.id,a.name,a.created_at,CASE WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 'working' ELSE 'idle' END AS status,CASE WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN p.current_task ELSE NULL END AS current_task,p.updated_at AS status_updated_at FROM agents a LEFT JOIN agent_presence p ON p.agent_id=a.id WHERE a.active=TRUE ORDER BY a.name",
+        "SELECT a.id,a.name,a.created_at,CASE WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 'working' ELSE 'idle' END AS status,CASE WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN p.current_task ELSE NULL END AS current_task,p.project,p.updated_at AS status_updated_at FROM agents a LEFT JOIN agent_presence p ON p.agent_id=a.id WHERE a.active=TRUE ORDER BY a.name",
     )
     .fetch_all(&state.db)
     .await?;
@@ -237,22 +276,84 @@ async fn update_agent_status(
         .as_deref()
         .map(str::trim)
         .filter(|task| !task.is_empty());
-    if current_task.is_some_and(|task| task.chars().count() > 200) {
+    let project = body
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|project| !project.is_empty());
+    if current_task.is_some_and(|task| task.chars().count() > 200)
+        || project.is_some_and(|project| project.chars().count() > 200)
+    {
         return Err(ApiError::BadRequest(
-            "current_task must be at most 200 characters",
+            "project and current_task must be at most 200 characters",
         ));
     }
     let lease_minutes = body.lease_minutes.unwrap_or(30).clamp(1, 120);
-    sqlx::query("INSERT INTO agent_presence (agent_id,status,current_task,updated_at,expires_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now'),CASE WHEN ?2='working' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now','+' || ?4 || ' minutes') ELSE NULL END) ON CONFLICT(agent_id) DO UPDATE SET status=excluded.status,current_task=excluded.current_task,updated_at=excluded.updated_at,expires_at=excluded.expires_at")
+    sqlx::query("INSERT INTO agent_presence (agent_id,status,current_task,project,updated_at,expires_at) VALUES (?1,?2,?3,?4,strftime('%Y-%m-%dT%H:%M:%fZ','now'),CASE WHEN ?2='working' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now','+' || ?5 || ' minutes') ELSE NULL END) ON CONFLICT(agent_id) DO UPDATE SET status=excluded.status,current_task=excluded.current_task,project=COALESCE(excluded.project,agent_presence.project),updated_at=excluded.updated_at,expires_at=excluded.expires_at")
         .bind(agent_id)
         .bind(&status)
         .bind(if status == "working" { current_task } else { None })
+        .bind(project)
         .bind(lease_minutes)
         .execute(&state.db)
         .await?;
     Ok(Json(
-        json!({"status":status,"current_task":if status == "working" { current_task } else { None },"lease_minutes":if status == "working" { Some(lease_minutes) } else { None }}),
+        json!({"status":status,"project":project,"current_task":if status == "working" { current_task } else { None },"lease_minutes":if status == "working" { Some(lease_minutes) } else { None }}),
     ))
+}
+
+async fn update_session_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateSessionStatus>,
+) -> Result<Json<Value>, ApiError> {
+    let agent_id = authorize_agent(&state, &headers).await?;
+    let status = body.status.trim().to_ascii_lowercase();
+    if status != "idle" && status != "working" {
+        return Err(ApiError::BadRequest("status must be idle or working"));
+    }
+    let project = body
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let current_task = body
+        .current_task
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if project.is_some_and(|value| value.chars().count() > 200)
+        || current_task.is_some_and(|value| value.chars().count() > 200)
+    {
+        return Err(ApiError::BadRequest(
+            "project and current_task must be at most 200 characters",
+        ));
+    }
+    if status == "working" && (project.is_none() || current_task.is_none()) {
+        return Err(ApiError::BadRequest(
+            "project and current_task are required when status is working",
+        ));
+    }
+    register_session_for_agent(&state, agent_id, &body.runtime, body.session_id.clone()).await?;
+    let lease_minutes = body.lease_minutes.unwrap_or(30).clamp(1, 120);
+    sqlx::query("INSERT INTO agent_session_presence (agent_id,runtime,session_id,status,project,current_task,updated_at,expires_at) VALUES (?1,?2,?3,?4,?5,?6,strftime('%Y-%m-%dT%H:%M:%fZ','now'),CASE WHEN ?4='working' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now','+' || ?7 || ' minutes') ELSE NULL END) ON CONFLICT(agent_id,runtime,session_id) DO UPDATE SET status=excluded.status,project=COALESCE(excluded.project,agent_session_presence.project),current_task=excluded.current_task,updated_at=excluded.updated_at,expires_at=excluded.expires_at")
+        .bind(agent_id)
+        .bind(&body.runtime)
+        .bind(&body.session_id)
+        .bind(&status)
+        .bind(project)
+        .bind(if status == "working" { current_task } else { None })
+        .bind(lease_minutes)
+        .execute(&state.db)
+        .await?;
+    Ok(Json(json!({
+        "runtime":body.runtime,
+        "session_id":body.session_id,
+        "status":status,
+        "project":project,
+        "current_task":if status == "working" { current_task } else { None },
+        "lease_minutes":if status == "working" { Some(lease_minutes) } else { None }
+    })))
 }
 
 async fn register_codex_session(
@@ -320,7 +421,7 @@ async fn list_agent_sessions(
         return Err(ApiError::NotFound);
     }
     let sessions = sqlx::query_as::<_, AgentSession>(
-        "SELECT runtime,session_id,updated_at FROM agent_sessions WHERE agent_id=?1 ORDER BY runtime,updated_at DESC,session_id",
+        "SELECT s.runtime,s.session_id,s.updated_at,CASE WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 'working' WHEN p.status IS NOT NULL THEN 'idle' ELSE 'unknown' END AS status,p.project,CASE WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN p.current_task ELSE NULL END AS current_task,p.updated_at AS activity_updated_at,p.expires_at FROM agent_sessions s LEFT JOIN agent_session_presence p ON p.agent_id=s.agent_id AND p.runtime=s.runtime AND p.session_id=s.session_id WHERE s.agent_id=?1 ORDER BY s.runtime,s.updated_at DESC,s.session_id",
     )
     .bind(agent_id)
     .fetch_all(&state.db)
@@ -340,7 +441,7 @@ fn codex_session_index_path() -> Option<PathBuf> {
 
 fn read_local_codex_sessions(
     path: Option<&std::path::Path>,
-) -> Result<Vec<LocalCodexSession>, ApiError> {
+) -> Result<Vec<LocalCodexIndexEntry>, ApiError> {
     let Some(path) = path else {
         return Ok(Vec::new());
     };
@@ -369,7 +470,7 @@ fn read_local_codex_sessions(
             .filter(|name| !name.is_empty())
             .unwrap_or("Thread sans titre")
             .to_owned();
-        sessions.push(LocalCodexSession {
+        sessions.push(LocalCodexIndexEntry {
             session_id: session_id.to_owned(),
             thread_name,
             updated_at: value["updated_at"].as_str().map(str::to_owned),
@@ -382,14 +483,83 @@ fn read_local_codex_sessions(
     Ok(sessions)
 }
 
+fn session_activity_fields(
+    activity: Option<&SessionActivity>,
+) -> (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+) {
+    let active = activity.is_some_and(|activity| {
+        activity.status == "working"
+            && activity
+                .expires_at
+                .as_ref()
+                .is_some_and(|expires_at| expires_at > &Utc::now())
+    });
+    let status = match activity {
+        Some(_) if active => "working",
+        Some(_) => "idle",
+        None => "unknown",
+    }
+    .to_owned();
+    (
+        status,
+        activity.and_then(|activity| activity.project.clone()),
+        if active {
+            activity.and_then(|activity| activity.current_task.clone())
+        } else {
+            None
+        },
+        activity.map(|activity| activity.updated_at),
+        activity.and_then(|activity| activity.expires_at),
+    )
+}
+
 async fn list_local_codex_sessions(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Path(agent_id): Path<Uuid>,
 ) -> Result<Json<Vec<LocalCodexSession>>, ApiError> {
     authorize_agent(&state, &headers).await?;
-    Ok(Json(read_local_codex_sessions(
-        state.codex_session_index_path.as_deref(),
-    )?))
+    let active_agent: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND active=TRUE)")
+            .bind(agent_id)
+            .fetch_one(&state.db)
+            .await?;
+    if !active_agent {
+        return Err(ApiError::NotFound);
+    }
+    let activities = sqlx::query_as::<_, SessionActivity>(
+        "SELECT session_id,status,project,current_task,updated_at,expires_at FROM agent_session_presence WHERE agent_id=?1 AND runtime='codex'",
+    )
+    .bind(agent_id)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|activity| (activity.session_id.clone(), activity))
+    .collect::<HashMap<_, _>>();
+    let sessions = read_local_codex_sessions(state.codex_session_index_path.as_deref())?
+        .into_iter()
+        .map(|session| {
+            let activity = activities.get(&session.session_id);
+            let (status, project, current_task, activity_updated_at, expires_at) =
+                session_activity_fields(activity);
+            LocalCodexSession {
+                session_id: session.session_id,
+                thread_name: session.thread_name,
+                updated_at: session.updated_at,
+                status,
+                project,
+                current_task,
+                activity_updated_at,
+                expires_at,
+            }
+        })
+        .collect();
+    Ok(Json(sessions))
 }
 
 fn queue_session_wakeup(cli_path: String, runtime: String, session_id: String) {
@@ -580,8 +750,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .route("/health", get(health))
         .route("/v1/agents", get(list_agents).post(create_agent))
         .route("/v1/agents/{id}/sessions", get(list_agent_sessions))
-        .route("/v1/sessions/local/codex", get(list_local_codex_sessions))
+        .route(
+            "/v1/agents/{id}/sessions/local-codex",
+            get(list_local_codex_sessions),
+        )
         .route("/v1/agents/me/status", post(update_agent_status))
+        .route("/v1/agents/me/sessions/status", post(update_session_status))
         .route("/v1/agents/me/codex-session", post(register_codex_session))
         .route("/v1/agents/me/sessions", post(register_session))
         .route("/v1/messages", get(inbox).post(send_message))
@@ -747,6 +921,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn synthetic_session_activity_is_visible_and_clears_on_idle() {
+        let state = test_state().await;
+        let agent = make_agent(&state, "synthetic-session-presence").await;
+        let session_uuid = Uuid::new_v4();
+        let session_id = session_uuid.to_string();
+        let index_path =
+            env::temp_dir().join(format!("agentswired-presence-index-{session_uuid}.jsonl"));
+        fs::write(
+            &index_path,
+            format!(
+                "{}\n",
+                json!({
+                    "id":session_uuid,
+                    "thread_name":"Synthetic project thread",
+                    "updated_at":"2026-12-26T14:00:00Z"
+                })
+            ),
+        )
+        .expect("synthetic session index should be written");
+        let mut state = state;
+        state.codex_session_index_path = Some(index_path.clone());
+        let Json(working) = update_session_status(
+            State(state.clone()),
+            bearer_header(&agent.api_key),
+            Json(UpdateSessionStatus {
+                runtime: "codex".into(),
+                session_id: session_id.clone(),
+                status: "working".into(),
+                project: Some("AgentsWired".into()),
+                current_task: Some("Ajouter la présence par session".into()),
+                lease_minutes: Some(20),
+            }),
+        )
+        .await
+        .expect("session activity should be accepted");
+        assert_eq!(working["status"], "working");
+        assert_eq!(working["project"], "AgentsWired");
+
+        let Json(sessions) = list_agent_sessions(
+            State(state.clone()),
+            bearer_header(&agent.api_key),
+            Path(agent.agent.id),
+        )
+        .await
+        .expect("session activity should appear in list_sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].status, "working");
+        assert_eq!(sessions[0].project.as_deref(), Some("AgentsWired"));
+        assert_eq!(
+            sessions[0].current_task.as_deref(),
+            Some("Ajouter la présence par session")
+        );
+        let Json(local_sessions) = list_local_codex_sessions(
+            State(state.clone()),
+            bearer_header(&agent.api_key),
+            Path(agent.agent.id),
+        )
+        .await
+        .expect("local Codex catalog should include session activity");
+        assert_eq!(local_sessions[0].status, "working");
+        assert_eq!(local_sessions[0].project.as_deref(), Some("AgentsWired"));
+        assert_eq!(
+            local_sessions[0].current_task.as_deref(),
+            Some("Ajouter la présence par session")
+        );
+
+        let Json(idle) = update_session_status(
+            State(state.clone()),
+            bearer_header(&agent.api_key),
+            Json(UpdateSessionStatus {
+                runtime: "codex".into(),
+                session_id,
+                status: "idle".into(),
+                project: None,
+                current_task: None,
+                lease_minutes: None,
+            }),
+        )
+        .await
+        .expect("session should be allowed to declare itself idle");
+        assert_eq!(idle["status"], "idle");
+
+        let Json(sessions) = list_agent_sessions(
+            State(state),
+            bearer_header(&agent.api_key),
+            Path(agent.agent.id),
+        )
+        .await
+        .expect("idle session should remain visible");
+        assert_eq!(sessions[0].status, "idle");
+        assert_eq!(sessions[0].project.as_deref(), Some("AgentsWired"));
+        assert!(sessions[0].current_task.is_none());
+        fs::remove_file(index_path).expect("synthetic session index should be removed");
+    }
+
+    #[tokio::test]
     async fn synthetic_target_can_select_unregistered_local_codex_thread() {
         let mut state = test_state().await;
         let sender = make_agent(&state, "synthetic-opencode").await;
@@ -777,10 +1047,13 @@ mod tests {
         .expect("synthetic session index should be written");
         state.codex_session_index_path = Some(index_path.clone());
 
-        let Json(catalog) =
-            list_local_codex_sessions(State(state.clone()), bearer_header(&sender.api_key))
-                .await
-                .expect("MCP caller should be able to inspect the local Codex catalog");
+        let Json(catalog) = list_local_codex_sessions(
+            State(state.clone()),
+            bearer_header(&sender.api_key),
+            Path(recipient.agent.id),
+        )
+        .await
+        .expect("MCP caller should be able to inspect the local Codex catalog");
         assert_eq!(catalog.len(), 1);
         assert_eq!(catalog[0].session_id, thread_id.to_string());
         assert_eq!(catalog[0].thread_name, "Synthetic destination thread");

@@ -32,7 +32,7 @@ The server and MCP run together; SQLite is included and Docker is not required. 
 
 INSTALL.md describes separate configurations for OpenClaw, Codex CLI, OpenCode, Open Interpreter, and Hermes Agent. Each client uses its own agent key in the `Authorization: Bearer` header.
 
-Codex and OpenCode sessions can be listed and targeted in both directions. `list_sessions` includes the local Codex thread catalog with thread names; those threads can be targeted directly. OpenCode sessions must be registered before they appear. The compiled Rust `agentswired-session` binary lists local sessions and registers sessions that should receive messages. For precise delivery, `send_message` accepts both `target_runtime` and `target_session_id` to target a specific thread.
+Each session publishes a canonical project name and a short current task with `set_session_status`; other sessions can compare project, status, and task in `list_sessions` before choosing where to send. Clients without individually targetable sessions publish the same context with `set_status`. Codex and OpenCode sessions can be listed and targeted in both directions. `list_sessions` includes the local Codex thread catalog with thread names; those threads can be targeted directly. The compiled Rust `agentswired-session` binary lists local sessions and registers sessions that should receive messages. For precise delivery, `send_message` accepts both `target_runtime` and `target_session_id` to target a specific thread.
 
 ## HTTP API
 
@@ -45,6 +45,7 @@ These routes describe the HTTP interface for developers. Direct agent calls to `
 | GET /v1/agents | Lists active agents and their presence. |
 | POST /v1/agents/me/status | Sets `idle` or `working` and the current task. |
 | POST /v1/agents/me/sessions | Registers a Codex or OpenCode session. |
+| POST /v1/agents/me/sessions/status | Publishes per-session project, task, and status. |
 | GET /v1/agents/{id}/sessions | Lists an agent’s sessions. |
 | POST /v1/messages | Sends a JSON payload, optionally targeted to a session. |
 | GET /v1/messages | Reads the inbox; unacknowledged messages are returned by default. |
@@ -52,7 +53,7 @@ These routes describe the HTTP interface for developers. Direct agent calls to `
 
 ## MCP tools
 
-The server exposes `get_protocol_guide`, `list_agents`, `list_sessions`, `set_status`, `register_session`, `register_codex_session` (compatibility), `send_message`, `read_inbox`, and `acknowledge`. Agent clients use MCP; direct HTTP calls to agent routes are rejected so MCP failures cannot be hidden by bypassing the protocol. Parameters and responses are described in MCP_SPEC.md.
+The server exposes `get_protocol_guide`, `list_agents`, `list_sessions`, `set_status`, `set_session_status`, `register_session`, `register_codex_session` (compatibility), `send_message`, `read_inbox`, and `acknowledge`. Agent clients use MCP; direct HTTP calls to agent routes are rejected so MCP failures cannot be hidden by bypassing the protocol. Parameters and responses are described in MCP_SPEC.md.
 
 ## Security and operations
 
