@@ -12,11 +12,11 @@
 
 L’outil `get_protocol_guide` retourne la procédure adaptée à `opencode`, `codex`, `interpreter`, `hermes` ou `openclaw`. Au début d’un travail, un client déclare son projet et sa tâche avec `set_status`; Codex et OpenCode publient aussi l’activité de chaque thread avec `set_session_status`. Avant de démarrer ou d’envoyer, le client consulte `list_agents` et `list_sessions`. Si une session travaille sur le même projet et sur une tâche qui se chevauche, il la contacte pour coordonner; s’il n’y a pas de chevauchement, aucun message n’est nécessaire. Il choisit le fil adapté pour le ciblage précis, ou envoie à l’agent sans cible s’il ne trouve pas de fil pertinent. Les clients marquent leur état `idle` à la fin, puis consultent `read_inbox` et appellent `acknowledge` seulement après traitement. En cas d’échec MCP, ils rapportent l’erreur et attendent le dépannage.
 
-Codex et OpenCode peuvent enregistrer des sessions pour recevoir des rappels ciblés. Open Interpreter, Hermes et OpenClaw utilisent les outils MCP et consultent leur inbox selon la configuration de leur client.
+Codex, OpenCode, Open Interpreter, Hermes et OpenClaw peuvent publier des sessions. Codex et OpenCode sont réveillés directement; Interpreter, Hermes et OpenClaw reçoivent les messages ciblés en filtrant leur inbox MCP par runtime et session.
 
 ## Message d’accueil
 
-À chaque initialisation MCP, AgentsWired fournit un message d’accueil dans les instructions du serveur. Il rappelle de publier le projet et la tâche de la session, de lire les activités avant un envoi et de choisir le fil adapté. `list_sessions` expose l’état, le projet et la tâche. Si le destinataire possède une session Codex enregistrée, le serveur ajoute les fils du catalogue local Codex, avec leur nom et leur activité, même s’ils n’ont pas été enregistrés individuellement. Les fils présents dans ce catalogue sont ciblables directement. Les sessions OpenCode sont enregistrées automatiquement par `set_session_status`. Pour un envoi ciblé, fournir ensemble `target_runtime` et `target_session_id`, avec les valeurs exactes retournées par `list_sessions`. Les agents utilisent MCP pour leurs opérations et signalent les erreurs sans contourner le protocole par les routes HTTP `/v1`.
+À chaque initialisation MCP, AgentsWired fournit un message d’accueil dans les instructions du serveur. Il rappelle de publier le projet et la tâche de chaque session, puis de lire les activités avant un envoi. `list_sessions` expose l’état, le projet et la tâche. Si le destinataire possède une session Codex enregistrée, le serveur ajoute les fils du catalogue local Codex, avec leur nom et leur activité, même s’ils n’ont pas été enregistrés individuellement. Ces fils sont ciblables directement. `set_session_status` enregistre automatiquement toute session Codex, OpenCode, Interpreter, Hermes ou OpenClaw. Pour un envoi ciblé, fournir ensemble `target_runtime` et `target_session_id`, avec les valeurs exactes retournées par `list_sessions`. Les agents utilisent MCP pour leurs opérations et signalent les erreurs sans contourner le protocole par les routes HTTP `/v1`.
 
 ## Outils
 
@@ -24,7 +24,7 @@ Codex et OpenCode peuvent enregistrer des sessions pour recevoir des rappels cib
 
 Entrée : aucune.
 
-Retour : tableau des agents actifs avec leur UUID, nom, date de création, état, projet et tâche courante. Pour les sessions Codex et OpenCode, consulte `list_sessions` afin de voir l’activité précise par thread.
+Retour : tableau des agents actifs avec leur UUID, nom, date de création, état, projet et tâche courante. Consulte `list_sessions` pour voir l’activité de chaque session.
 
 ### `get_protocol_guide`
 
@@ -56,7 +56,7 @@ Entrée :
 {"runtime":"opencode","session_id":"ses_...","status":"working","project":"AgentsWired","current_task":"Ajouter la présence par session","lease_minutes":30}
 ```
 
-- `runtime` vaut `codex` ou `opencode`.
+- `runtime` vaut `codex`, `opencode`, `interpreter`, `hermes` ou `openclaw`.
 - `session_id` est l’ID exact du thread ou de la session courante. La session est enregistrée automatiquement.
 - `status` vaut `working` ou `idle`.
 - Pour `working`, `project` et `current_task` sont requis (200 caractères maximum chacun).
@@ -73,7 +73,7 @@ Entrée :
 {"runtime":"codex","session_id":"UUID"}
 ```
 
-Enregistre une session pour l’agent appelant. `runtime` vaut `codex` ou `opencode`. Plusieurs sessions peuvent être rattachées au même agent. L’outil `register_codex_session` reste disponible en compatibilité.
+Enregistre une session pour l’agent appelant. `runtime` vaut `codex`, `opencode`, `interpreter`, `hermes` ou `openclaw`. Plusieurs sessions peuvent être rattachées au même agent. `set_session_status` enregistre automatiquement la session et publie aussi son activité. L’outil `register_codex_session` reste disponible en compatibilité.
 
 Le binaire Rust `agentswired-session list-local codex` ou `list-local opencode` inventorie les sessions locales sans lire leur contenu. `agentswired-session register codex` lit `CODEX_SESSION_ID` et rattache ce fil ; pour OpenCode, passe l’ID explicitement au binaire Rust ou à cet outil MCP.
 
@@ -81,7 +81,7 @@ Le binaire Rust `agentswired-session list-local codex` ou `list-local opencode` 
 
 Entrée : `{"agent_id":"UUID"}`.
 
-Retourne les sessions Codex et OpenCode enregistrées pour cet agent, avec runtime, ID, état, projet, tâche et dates. Pour un agent Codex, ajoute les fils du catalogue local (nom, ID, date et activité) et indique `registered=false` pour ceux qui n’ont pas été explicitement enregistrés. Tous les fils locaux listés sont ciblables par `send_message`.
+Retourne les sessions Codex, OpenCode, Interpreter, Hermes et OpenClaw enregistrées pour cet agent, avec runtime, ID, état, projet, tâche et dates. Pour un agent Codex, ajoute les fils du catalogue local (nom, ID, date et activité) et indique `registered=false` pour ceux qui n’ont pas été explicitement enregistrés. Tous les fils locaux listés sont ciblables par `send_message`.
 
 ### `send_message`
 
@@ -91,17 +91,17 @@ Entrée :
 {"recipient_id":"UUID","payload":{"text":"Bonjour"},"target_runtime":"codex","target_session_id":"UUID"}
 ```
 
-Envoie un payload JSON arbitraire à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble. Un fil Codex doit apparaître dans le catalogue local; une session OpenCode doit être enregistrée. S’ils sont absents, le serveur envoie un rappel à toutes les sessions enregistrées de cet agent.
+Envoie un payload JSON arbitraire à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble. Un fil Codex doit apparaître dans le catalogue local; les autres runtimes doivent avoir publié leur session avec `set_session_status`. Les messages ciblés vers Codex/OpenCode déclenchent un rappel de CLI; Interpreter/Hermes/OpenClaw les reçoivent en filtrant `read_inbox`. S’ils sont absents, le serveur envoie aux sessions enregistrées de l’agent, avec réveil direct Codex/OpenCode et polling MCP pour les autres runtimes.
 
 ### `read_inbox`
 
 Entrée facultative :
 
 ```json
-{"limit":50}
+{"limit":50,"runtime":"hermes","session_id":"UUID-ou-ID-stable"}
 ```
 
-`limit` est borné de 1 à 100 et vaut 50 par défaut. Retourne les messages non acquittés de l’agent appelant.
+`limit` est borné de 1 à 100 et vaut 50 par défaut. `runtime` et `session_id` sont facultatifs mais doivent être fournis ensemble. Avec ces deux valeurs, retourne les broadcasts et les Wire ciblés vers cette session. Sans filtre, garde le comportement historique et retourne tous les messages non acquittés de l’agent appelant.
 
 ### `acknowledge`
 
@@ -118,5 +118,5 @@ Acquitte un message reçu par l’agent appelant et retourne le message mis à j
 - MCP utilise la même API, la même base SQLite et les mêmes clés d’agent que l’API HTTP.
 - Une erreur `Bearer API key required` indique que l’en-tête Bearer est absent ou vide côté requête MCP. Une clé présente mais non valide est rejetée par l’API avec HTTP 401.
 - Le serveur utilise `codex queue --thread …` pour Codex et `opencode run --session …` pour OpenCode.
-- L’envoi ciblé exige que la session ait été enregistrée au préalable.
+- Le ciblage exige un thread Codex local ou une session publiée par `set_session_status`.
 - Le contenu complet du message reste à lire avec `read_inbox`.

@@ -93,6 +93,8 @@ struct Message {
     sender_id: Uuid,
     recipient_id: Uuid,
     payload: Value,
+    target_runtime: Option<String>,
+    target_session_id: Option<String>,
     created_at: DateTime<Utc>,
     acknowledged_at: Option<DateTime<Utc>>,
 }
@@ -120,6 +122,8 @@ struct SendMessage {
 struct InboxQuery {
     limit: Option<i64>,
     unacknowledged_only: Option<bool>,
+    runtime: Option<String>,
+    session_id: Option<String>,
 }
 #[derive(Deserialize)]
 struct UpdateAgentStatus {
@@ -254,7 +258,7 @@ async fn list_agents(
 ) -> Result<Json<Vec<Agent>>, ApiError> {
     authorize_agent(&state, &headers).await?;
     let agents = sqlx::query_as::<_, Agent>(
-        "SELECT a.id,a.name,a.created_at,CASE WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 'working' ELSE 'idle' END AS status,CASE WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN p.current_task ELSE NULL END AS current_task,p.project,p.updated_at AS status_updated_at FROM agents a LEFT JOIN agent_presence p ON p.agent_id=a.id WHERE a.active=TRUE ORDER BY a.name",
+        "SELECT a.id,a.name,a.created_at,CASE WHEN EXISTS(SELECT 1 FROM agent_session_presence sp WHERE sp.agent_id=a.id AND sp.status='working' AND sp.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')) THEN 'working' WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 'working' ELSE 'idle' END AS status,COALESCE((SELECT sp.current_task FROM agent_session_presence sp WHERE sp.agent_id=a.id AND sp.status='working' AND sp.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') ORDER BY sp.updated_at DESC LIMIT 1),CASE WHEN p.status='working' AND p.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN p.current_task ELSE NULL END) AS current_task,COALESCE((SELECT sp.project FROM agent_session_presence sp WHERE sp.agent_id=a.id AND sp.status='working' AND sp.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now') ORDER BY sp.updated_at DESC LIMIT 1),p.project) AS project,p.updated_at AS status_updated_at FROM agents a LEFT JOIN agent_presence p ON p.agent_id=a.id WHERE a.active=TRUE ORDER BY a.name",
     )
     .fetch_all(&state.db)
     .await?;
@@ -374,8 +378,13 @@ async fn register_session_for_agent(
     runtime: &str,
     session_id: String,
 ) -> Result<(), ApiError> {
-    if runtime != "codex" && runtime != "opencode" {
-        return Err(ApiError::BadRequest("runtime must be codex or opencode"));
+    if !matches!(
+        runtime,
+        "codex" | "opencode" | "interpreter" | "hermes" | "openclaw"
+    ) {
+        return Err(ApiError::BadRequest(
+            "runtime must be codex, opencode, interpreter, hermes, or openclaw",
+        ));
     }
     if session_id.trim().is_empty()
         || session_id.len() > 200
@@ -631,13 +640,18 @@ async fn send_message(
 ) -> Result<(StatusCode, Json<Message>), ApiError> {
     let sender_id = authorize_agent(&state, &headers).await?;
     let target = match (&body.target_runtime, &body.target_session_id) {
-        (Some(runtime), Some(session_id)) if runtime == "codex" || runtime == "opencode" => {
+        (Some(runtime), Some(session_id))
+            if matches!(
+                runtime.as_str(),
+                "codex" | "opencode" | "interpreter" | "hermes" | "openclaw"
+            ) =>
+        {
             Some((runtime.clone(), session_id.clone()))
         }
         (None, None) => None,
         _ => {
             return Err(ApiError::BadRequest(
-                "target_runtime and target_session_id must be provided together; runtime must be codex or opencode",
+                "target_runtime and target_session_id must be provided together with a supported runtime",
             ));
         }
     };
@@ -667,15 +681,24 @@ async fn send_message(
         .fetch_all(&state.db)
         .await?
     };
-    let message = sqlx::query_as::<_, Message>("INSERT INTO messages (id,sender_id,recipient_id,payload) SELECT ?1,?2,id,?4 FROM agents WHERE id=?3 AND active=TRUE RETURNING id,sender_id,recipient_id,payload,created_at,acknowledged_at")
-        .bind(Uuid::new_v4()).bind(sender_id).bind(body.recipient_id).bind(body.payload).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
+    let message = sqlx::query_as::<_, Message>("INSERT INTO messages (id,sender_id,recipient_id,payload,target_runtime,target_session_id) SELECT ?1,?2,id,?4,?5,?6 FROM agents WHERE id=?3 AND active=TRUE RETURNING id,sender_id,recipient_id,payload,target_runtime,target_session_id,created_at,acknowledged_at")
+        .bind(Uuid::new_v4()).bind(sender_id).bind(body.recipient_id).bind(body.payload).bind(body.target_runtime.clone()).bind(body.target_session_id.clone()).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
     for (runtime, session_id) in sessions {
-        let cli_path = if runtime == "codex" {
-            state.codex_cli_path.clone()
-        } else {
-            state.opencode_cli_path.clone()
-        };
-        tokio::task::spawn_blocking(move || queue_session_wakeup(cli_path, runtime, session_id));
+        match runtime.as_str() {
+            "codex" => {
+                let cli_path = state.codex_cli_path.clone();
+                tokio::task::spawn_blocking(move || {
+                    queue_session_wakeup(cli_path, runtime, session_id)
+                });
+            }
+            "opencode" => {
+                let cli_path = state.opencode_cli_path.clone();
+                tokio::task::spawn_blocking(move || {
+                    queue_session_wakeup(cli_path, runtime, session_id)
+                });
+            }
+            _ => {}
+        }
     }
     Ok((StatusCode::CREATED, Json(message)))
 }
@@ -686,10 +709,26 @@ async fn inbox(
     Query(query): Query<InboxQuery>,
 ) -> Result<Json<Vec<Message>>, ApiError> {
     let agent_id = authorize_agent(&state, &headers).await?;
+    let target = match (&query.runtime, &query.session_id) {
+        (Some(runtime), Some(session_id))
+            if matches!(
+                runtime.as_str(),
+                "codex" | "opencode" | "interpreter" | "hermes" | "openclaw"
+            ) && !session_id.trim().is_empty() =>
+        {
+            Some((runtime.as_str(), session_id.as_str()))
+        }
+        (None, None) => None,
+        _ => {
+            return Err(ApiError::BadRequest(
+                "runtime and session_id must be provided together with a supported runtime",
+            ));
+        }
+    };
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let only_new = query.unacknowledged_only.unwrap_or(true);
-    let rows = sqlx::query_as::<_, Message>("SELECT id,sender_id,recipient_id,payload,created_at,acknowledged_at FROM messages WHERE recipient_id=?1 AND (?2=FALSE OR acknowledged_at IS NULL) ORDER BY created_at,id LIMIT ?3")
-        .bind(agent_id).bind(only_new).bind(limit).fetch_all(&state.db).await?;
+    let rows = sqlx::query_as::<_, Message>("SELECT id,sender_id,recipient_id,payload,target_runtime,target_session_id,created_at,acknowledged_at FROM messages WHERE recipient_id=?1 AND (?2=FALSE OR acknowledged_at IS NULL) AND (?3 IS NULL OR target_runtime IS NULL OR (target_runtime=?3 AND target_session_id=?4)) ORDER BY created_at,id LIMIT ?5")
+        .bind(agent_id).bind(only_new).bind(target.map(|(runtime, _)| runtime)).bind(target.map(|(_, session_id)| session_id)).bind(limit).fetch_all(&state.db).await?;
     Ok(Json(rows))
 }
 
@@ -699,7 +738,7 @@ async fn acknowledge(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Message>, ApiError> {
     let agent_id = authorize_agent(&state, &headers).await?;
-    let row = sqlx::query_as::<_, Message>("UPDATE messages SET acknowledged_at=COALESCE(acknowledged_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1 AND recipient_id=?2 RETURNING id,sender_id,recipient_id,payload,created_at,acknowledged_at")
+    let row = sqlx::query_as::<_, Message>("UPDATE messages SET acknowledged_at=COALESCE(acknowledged_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1 AND recipient_id=?2 RETURNING id,sender_id,recipient_id,payload,target_runtime,target_session_id,created_at,acknowledged_at")
         .bind(id).bind(agent_id).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
     Ok(Json(row))
 }
@@ -891,6 +930,8 @@ mod tests {
             Query(InboxQuery {
                 limit: Some(50),
                 unacknowledged_only: Some(true),
+                runtime: None,
+                session_id: None,
             }),
         )
         .await
@@ -913,6 +954,8 @@ mod tests {
             Query(InboxQuery {
                 limit: None,
                 unacknowledged_only: None,
+                runtime: None,
+                session_id: None,
             }),
         )
         .await
@@ -973,6 +1016,15 @@ mod tests {
             sessions[0].current_task.as_deref(),
             Some("Ajouter la présence par session")
         );
+        let Json(agents) = list_agents(State(state.clone()), bearer_header(&agent.api_key))
+            .await
+            .expect("agent status should aggregate active session activity");
+        let current_agent = agents
+            .iter()
+            .find(|listed| listed.id == agent.agent.id)
+            .expect("synthetic agent should be listed");
+        assert_eq!(current_agent.status, "working");
+        assert_eq!(current_agent.project.as_deref(), Some("AgentsWired"));
         let Json(local_sessions) = list_local_codex_sessions(
             State(state.clone()),
             bearer_header(&agent.api_key),
@@ -1014,6 +1066,78 @@ mod tests {
         assert_eq!(sessions[0].project.as_deref(), Some("AgentsWired"));
         assert!(sessions[0].current_task.is_none());
         fs::remove_file(index_path).expect("synthetic session index should be removed");
+    }
+
+    #[tokio::test]
+    async fn synthetic_polling_clients_receive_only_their_targeted_messages() {
+        let state = test_state().await;
+        let sender = make_agent(&state, "synthetic-wire-sender").await;
+        let recipient = make_agent(&state, "synthetic-polling-clients").await;
+        for (runtime, session_id) in [
+            ("interpreter", "interpreter-session-synthetic"),
+            ("hermes", "hermes-session-synthetic"),
+            ("openclaw", "openclaw-session-synthetic"),
+        ] {
+            let Json(activity) = update_session_status(
+                State(state.clone()),
+                bearer_header(&recipient.api_key),
+                Json(UpdateSessionStatus {
+                    runtime: runtime.into(),
+                    session_id: session_id.into(),
+                    status: "working".into(),
+                    project: Some("AgentsWired".into()),
+                    current_task: Some(format!("Synthetic {runtime} task")),
+                    lease_minutes: Some(10),
+                }),
+            )
+            .await
+            .expect("polling runtime should publish its session activity");
+            assert_eq!(activity["status"], "working");
+
+            let (_, Json(message)) = send_message(
+                State(state.clone()),
+                bearer_header(&sender.api_key),
+                Json(SendMessage {
+                    recipient_id: recipient.agent.id,
+                    payload: json!({"text":format!("message to {runtime}")}),
+                    target_runtime: Some(runtime.into()),
+                    target_session_id: Some(session_id.into()),
+                }),
+            )
+            .await
+            .expect("polling runtime target should accept a Wire");
+            assert_eq!(message.target_runtime.as_deref(), Some(runtime));
+            assert_eq!(message.target_session_id.as_deref(), Some(session_id));
+
+            let Json(delivered) = inbox(
+                State(state.clone()),
+                bearer_header(&recipient.api_key),
+                Query(InboxQuery {
+                    limit: Some(50),
+                    unacknowledged_only: Some(true),
+                    runtime: Some(runtime.into()),
+                    session_id: Some(session_id.into()),
+                }),
+            )
+            .await
+            .expect("polling session should read its targeted Wire");
+            assert_eq!(delivered.len(), 1);
+            assert_eq!(delivered[0].id, message.id);
+
+            let Json(other_session) = inbox(
+                State(state.clone()),
+                bearer_header(&recipient.api_key),
+                Query(InboxQuery {
+                    limit: Some(50),
+                    unacknowledged_only: Some(true),
+                    runtime: Some(runtime.into()),
+                    session_id: Some(format!("{session_id}-other")),
+                }),
+            )
+            .await
+            .expect("a different polling session should be able to check its inbox");
+            assert!(other_session.is_empty());
+        }
     }
 
     #[tokio::test]

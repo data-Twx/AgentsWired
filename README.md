@@ -32,7 +32,7 @@ The server and MCP run together; SQLite is included and Docker is not required. 
 
 INSTALL.md describes separate configurations for OpenClaw, Codex CLI, OpenCode, Open Interpreter, and Hermes Agent. Each client uses its own agent key in the `Authorization: Bearer` header.
 
-Each session publishes a canonical project name and a short current task with `set_session_status`; other sessions can compare project, status, and task in `list_sessions` before choosing where to send. Clients without individually targetable sessions publish the same context with `set_status`. Codex and OpenCode sessions can be listed and targeted in both directions. `list_sessions` includes the local Codex thread catalog with thread names; those threads can be targeted directly. The compiled Rust `agentswired-session` binary lists local sessions and registers sessions that should receive messages. For precise delivery, `send_message` accepts both `target_runtime` and `target_session_id` to target a specific thread.
+Each session publishes a canonical project name and a short current task with `set_session_status`; other sessions compare project, status, and task in `list_sessions` before choosing where to send. Codex and OpenCode are woken directly. Interpreter, Hermes, and OpenClaw receive targeted messages through session-filtered MCP inbox polling. `list_sessions` includes the local Codex thread catalog with thread names; those threads can be targeted directly. The compiled Rust `agentswired-session` binary lists local sessions and can register Codex/OpenCode sessions. For precise delivery, `send_message` accepts both `target_runtime` and `target_session_id`.
 
 ## HTTP API
 
@@ -46,6 +46,7 @@ These routes describe the HTTP interface for developers. Direct agent calls to `
 | POST /v1/agents/me/status | Sets `idle` or `working` and the current task. |
 | POST /v1/agents/me/sessions | Registers a Codex or OpenCode session. |
 | POST /v1/agents/me/sessions/status | Publishes per-session project, task, and status. |
+| GET /v1/messages | Reads broadcasts and, optionally, messages for a specific client session. |
 | GET /v1/agents/{id}/sessions | Lists an agent’s sessions. |
 | POST /v1/messages | Sends a JSON payload, optionally targeted to a session. |
 | GET /v1/messages | Reads the inbox; unacknowledged messages are returned by default. |

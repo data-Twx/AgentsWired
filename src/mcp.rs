@@ -17,9 +17,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const MCP_MOTD: &str = "Bienvenue dans AgentsWired. Utilise uniquement MCP pour communiquer ; ne contourne jamais un outil en appelant directement les routes HTTP /v1.\n\
-Outils : get_protocol_guide(client) donne la routine propre à ton client ; set_session_status(runtime, session_id, status, project, current_task) décrit ton activité propre à cette session. set_status(project, current_task) donne le contexte des clients sans identifiant de session ciblable. list_agents et list_sessions(agent_id) aident à choisir le destinataire selon son projet, son état et sa tâche. Pour un agent Codex, list_sessions inclut aussi le catalogue local des fils Codex, avec leur nom et date.\n\
-Ciblage : appelle send_message avec recipient_id et payload ; pour viser une session précise, ajoute target_runtime (codex ou opencode) et target_session_id avec les identifiants exacts renvoyés par list_sessions. Les fils du catalogue local Codex peuvent être ciblés directement; une session OpenCode doit être enregistrée. Renseigne toujours les deux champs ensemble.\n\
-Routine : au début, appelle set_status(working, project, current_task); Codex/OpenCode publient aussi set_session_status pour chaque thread/session. À la fin, marque la session idle si elle est ciblable et termine par set_status(idle). Avant de démarrer ou d’envoyer, consulte list_sessions : si une session travaille sur le même projet et une tâche qui se chevauche, contacte ce fil pour coordonner; sinon, inutile d’envoyer un message. S’il n’y a pas de session adaptée, envoie à l’agent sans cible. Lis read_inbox, traite puis acknowledge. Si un outil MCP échoue, signale l’erreur et attends le dépannage au lieu d’utiliser l’API HTTP.";
+Outils : get_protocol_guide(client) donne la routine de ton client ; set_session_status(runtime, session_id, status, project, current_task) publie l’activité de chaque session Codex, OpenCode, Interpreter, Hermes ou OpenClaw. set_status(project, current_task) publie aussi l’activité globale de l’agent. list_sessions(agent_id) expose état, projet et tâche pour choisir le bon fil.\n\
+Ciblage : send_message accepte recipient_id et payload ; pour viser une session précise, ajoute target_runtime et target_session_id depuis list_sessions. Codex/OpenCode sont réveillés directement. Interpreter, Hermes et OpenClaw reçoivent le message par polling et doivent appeler read_inbox(runtime, session_id) pour lire les broadcasts et les messages destinés à leur session.\n\
+Routine : au début, publie le projet et la tâche avec set_status; publie aussi l’ID stable de ta session avec set_session_status. À la fin, marque la session idle, puis l’agent idle. Avant de démarrer ou d’envoyer, consulte list_sessions : s’il existe un chevauchement de projet et de tâche, contacte le fil concerné pour coordonner; sinon, inutile d’envoyer un Wire. Si tu ne trouves pas de session adaptée, envoie à l’agent sans cible. Acquitte après traitement. En cas d’échec MCP, signale-le et attends le dépannage.";
 
 #[derive(Clone)]
 struct Intercom {
@@ -44,6 +44,8 @@ struct ListSessionsArgs {
 #[derive(Deserialize, JsonSchema)]
 struct InboxArgs {
     limit: Option<i64>,
+    runtime: Option<String>,
+    session_id: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 struct AckArgs {
@@ -184,6 +186,18 @@ fn merge_local_codex_sessions(sessions: &mut Value, local: &Value) {
     }
 }
 
+fn encode_query_component(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 #[tool_router]
 impl Intercom {
     #[tool(
@@ -196,19 +210,19 @@ impl Intercom {
         let client = args.client.trim().to_ascii_lowercase();
         let guide = match client.as_str() {
             "opencode" => {
-                "Routine AgentsWired pour OpenCode : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>) et set_session_status(runtime=opencode, session_id=<ID de la session courante>, status=working, project=<même nom>, current_task=<même tâche>). Utilise list_agents puis list_sessions(agent_id) pour voir quelle session travaille sur le même projet et choisir où envoyer. Pour codex-main, la liste inclut les fils Codex locaux avec leur nom et leur activité. Cible avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>). À la fin, marque ta session idle avec set_session_status et ton agent idle avec set_status. Si tu ne trouves pas de session adaptée, envoie à l’agent sans cible. En cas d’échec MCP, signale-le et attends le dépannage; n’appelle pas les routes HTTP /v1."
+                "Routine AgentsWired pour OpenCode : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>) et set_session_status(runtime=opencode, session_id=<ID de la session courante>, status=working, project=<même nom>, current_task=<même tâche>). Utilise list_agents puis list_sessions(agent_id) pour voir quelle session travaille sur le même projet et choisir où envoyer. Pour codex-main, la liste inclut les fils Codex locaux avec leur nom et leur activité. Cible avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>). Lis read_inbox(runtime=opencode, session_id=<ID>), traite puis acknowledge. À la fin, marque ta session idle avec set_session_status et ton agent idle avec set_status. Si tu ne trouves pas de session adaptée, envoie à l’agent sans cible. En cas d’échec MCP, signale-le et attends le dépannage; n’appelle pas les routes HTTP /v1."
             }
             "codex" => {
-                "Routine AgentsWired pour Codex CLI : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>) et set_session_status(runtime=codex, session_id=<UUID du thread courant>, status=working, project=<même nom>, current_task=<même tâche>). Utilise list_agents puis list_sessions(agent_id) pour voir quelle session travaille sur le même projet et choisir où envoyer. Les fils Codex locaux apparaissent dans le catalogue avec leur activité. Cible avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>). À la fin, marque ta session idle avec set_session_status et ton agent idle avec set_status. Si tu ne trouves pas de session adaptée, envoie à l’agent sans cible. En cas d’échec MCP, rapporte-le et n’utilise pas les routes HTTP /v1 en secours."
+                "Routine AgentsWired pour Codex CLI : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>) et set_session_status(runtime=codex, session_id=<UUID du thread courant>, status=working, project=<même nom>, current_task=<même tâche>). Utilise list_agents puis list_sessions(agent_id) pour voir quelle session travaille sur le même projet et choisir où envoyer. Les fils Codex locaux apparaissent dans le catalogue avec leur activité. Cible avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>). Lis read_inbox(runtime=codex, session_id=<UUID>), traite puis acknowledge. À la fin, marque ta session idle avec set_session_status et ton agent idle avec set_status. Si tu ne trouves pas de session adaptée, envoie à l’agent sans cible. En cas d’échec MCP, rapporte-le et n’utilise pas les routes HTTP /v1 en secours."
             }
             "interpreter" => {
-                "Routine AgentsWired pour Open Interpreter : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>); consulte list_agents/list_sessions avant un envoi pour savoir qui travaille sur le même projet. Utilise send_message, consulte read_inbox et acquitte après traitement; termine par set_status(idle). Interpreter reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
+                "Routine AgentsWired pour Open Interpreter : au début, crée ou récupère l’ID stable de cette conversation, puis appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>) et set_session_status(runtime=interpreter, session_id=<ID>, status=working, project=<même nom>, current_task=<même tâche>). Avant un envoi, consulte list_sessions et cible le fil utile avec send_message. Pour lire seulement les messages de cette session, appelle read_inbox(runtime=interpreter, session_id=<ID>), puis acknowledge après traitement. À la fin, marque la session et l’agent idle. Interpreter reçoit les messages ciblés par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
             }
             "hermes" => {
-                "Routine AgentsWired pour Hermes Agent : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>); consulte list_agents/list_sessions avant un envoi pour savoir qui travaille sur le même projet. Utilise send_message, consulte read_inbox et acquitte après traitement; termine par set_status(idle). Hermes reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
+                "Routine AgentsWired pour Hermes Agent : au début, récupère l’ID stable de la conversation, puis appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>) et set_session_status(runtime=hermes, session_id=<ID>, status=working, project=<même nom>, current_task=<même tâche>). Avant un envoi, consulte list_sessions et cible le fil utile avec send_message. Pour lire seulement les messages de cette session, appelle read_inbox(runtime=hermes, session_id=<ID>), puis acknowledge après traitement. À la fin, marque la session et l’agent idle. Hermes reçoit les messages ciblés par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
             }
             "openclaw" => {
-                "Routine AgentsWired pour OpenClaw : au début, appelle set_status(working, project=<nom canonique>, current_task=<tâche courte>); utilise list_agents, list_sessions et send_message pour choisir la session qui travaille sur le projet concerné; consulte read_inbox, traite puis acknowledge; termine par set_status(idle). Si MCP échoue, rapporte l’erreur et n’utilise pas l’API HTTP en secours."
+                "Routine AgentsWired pour OpenClaw : au début, publie l’ID stable de la conversation avec set_session_status(runtime=openclaw, session_id=<ID>, status=working, project=<nom canonique>, current_task=<tâche courte>). Utilise list_agents et list_sessions pour choisir le fil qui travaille sur le projet concerné; cible avec send_message et lis avec read_inbox(runtime=openclaw, session_id=<ID>). Acquitte après traitement; à la fin, marque la session et l’agent idle. Si MCP échoue, rapporte l’erreur et n’utilise pas l’API HTTP en secours."
             }
             _ => {
                 return Err(McpError::invalid_params(
@@ -238,7 +252,7 @@ impl Intercom {
         )
     }
     #[tool(
-        description = "Liste les sessions enregistrées pour un agent avec état, projet et tâche. Pour un agent Codex déjà amorcé, inclut tous les threads locaux avec leur nom et activité, même non enregistrés; compare project/status/current_task puis utilise l'ID exact avec send_message pour choisir le fil. Fournis l'UUID de l'agent destinataire."
+        description = "Liste les sessions Codex, OpenCode, Interpreter, Hermes et OpenClaw enregistrées pour un agent, avec état, projet et tâche. Pour un agent Codex déjà amorcé, inclut aussi les threads locaux avec leur nom et activité. Compare project/status/current_task puis cible le fil utile avec send_message. Fournis l'UUID de l'agent destinataire."
     )]
     async fn list_sessions(
         &self,
@@ -357,7 +371,7 @@ impl Intercom {
         )
     }
     #[tool(
-        description = "Envoie un message JSON. Pour un ciblage précis, fournis target_runtime et target_session_id ensemble; les fils du catalogue local listés pour Codex sont directement ciblables."
+        description = "Envoie un message JSON. Pour cibler un thread Codex/OpenCode ou une session Interpreter/Hermes/OpenClaw, fournis target_runtime et target_session_id ensemble depuis list_sessions."
     )]
     async fn send_message(
         &self,
@@ -374,17 +388,33 @@ impl Intercom {
             .await?,
         )
     }
-    #[tool(description = "Lit les messages non acquittés de cet agent.")]
+    #[tool(
+        description = "Lit les messages non acquittés. Passe runtime et session_id ensemble pour recevoir les broadcasts et les Wire ciblés vers cette session uniquement."
+    )]
     async fn read_inbox(
         &self,
         Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<InboxArgs>,
     ) -> Result<CallToolResult, McpError> {
         let limit = args.limit.unwrap_or(50).clamp(1, 100);
+        let target_query = match (&args.runtime, &args.session_id) {
+            (Some(runtime), Some(session_id)) => format!(
+                "&runtime={}&session_id={}",
+                encode_query_component(runtime),
+                encode_query_component(session_id)
+            ),
+            (None, None) => String::new(),
+            _ => {
+                return Err(McpError::invalid_params(
+                    "runtime and session_id must be provided together",
+                    None,
+                ));
+            }
+        };
         Self::result(
             self.request(
                 reqwest::Method::GET,
-                &format!("/v1/messages?limit={limit}"),
+                &format!("/v1/messages?limit={limit}{target_query}"),
                 None,
                 Self::bearer(&parts)?,
             )
