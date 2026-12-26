@@ -16,6 +16,11 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+const MCP_MOTD: &str = "Bienvenue dans AgentsWired. Utilise uniquement MCP pour communiquer ; ne contourne jamais un outil en appelant directement les routes HTTP /v1.\n\
+Outils : get_protocol_guide(client) donne la routine propre à ton client ; list_agents et list_sessions(agent_id) aident à choisir le destinataire. list_sessions montre seulement les sessions enregistrées. Chaque client doit enregistrer ses sessions avec register_session(runtime, session_id).\n\
+Ciblage : appelle send_message avec recipient_id et payload ; pour viser une session précise, ajoute target_runtime (codex ou opencode) et target_session_id avec les identifiants exacts renvoyés par list_sessions. Renseigne toujours les deux champs ensemble.\n\
+Routine : set_status(working), choisis l’agent et la session, envoie avec send_message, consulte read_inbox, traite le message puis acknowledge, et termine par set_status(idle). Si la session voulue n’apparaît pas, fais-la enregistrer par son client. Si un outil MCP échoue, signale l’erreur et attends le dépannage au lieu d’utiliser l’API HTTP.";
+
 #[derive(Clone)]
 struct Intercom {
     http: reqwest::Client,
@@ -141,10 +146,10 @@ impl Intercom {
         let client = args.client.trim().to_ascii_lowercase();
         let guide = match client.as_str() {
             "opencode" => {
-                "Routine AgentsWired pour OpenCode : au début, set_status(working); utilise list_agents puis list_sessions pour choisir le bon agent et la bonne session; envoie avec send_message et target_runtime/target_session_id si tu veux viser une session OpenCode ou Codex précise; lis read_inbox, traite le message puis acknowledge; termine par set_status(idle). Si un outil MCP échoue, rapporte l’erreur et attends le dépannage de Wire. Ne contourne pas MCP avec les routes HTTP."
+                "Routine AgentsWired pour OpenCode : au début, set_status(working); utilise list_agents puis list_sessions(agent_id) pour choisir un destinataire et une session déjà enregistrée. Les sessions absentes doivent être enregistrées par leur client avec register_session(runtime=opencode, session_id=<id>). Envoie avec send_message(recipient_id, payload, target_runtime=opencode|codex, target_session_id=<id>) pour viser exactement une session; renseigne ensemble les deux champs cible. Lis read_inbox, traite puis acknowledge, et termine par set_status(idle). En cas d’échec MCP, rapporte-le et attends le dépannage; n’appelle pas les routes HTTP /v1."
             }
             "codex" => {
-                "Routine AgentsWired pour Codex CLI : au début, set_status(working); liste les agents et leurs sessions; adresse les messages par send_message avec la cible exacte si nécessaire; lis read_inbox, traite puis acknowledge; termine par set_status(idle). Pour un rappel sur une session Codex, enregistre-la avec agentswired-session register codex depuis son shell. Si MCP échoue, rapporte l’erreur et n’utilise pas l’API HTTP en secours."
+                "Routine AgentsWired pour Codex CLI : au début, set_status(working); utilise list_agents puis list_sessions(agent_id) pour choisir un destinataire et une session enregistrée. Une session Codex absente doit s’enregistrer depuis son fil avec agentswired-session register codex [thread_id]. Envoie avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>) pour viser exactement une session; renseigne ensemble les deux champs cible. Lis read_inbox, traite puis acknowledge, et termine par set_status(idle). En cas d’échec MCP, rapporte-le et n’utilise pas les routes HTTP /v1 en secours."
             }
             "interpreter" => {
                 "Routine AgentsWired pour Open Interpreter : au début, set_status(working); utilise list_agents et send_message; consulte read_inbox et acquitte après traitement; termine par set_status(idle). Interpreter reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
@@ -315,7 +320,7 @@ impl ServerHandler for Intercom {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::from_build_env())
-            .with_instructions("Use list_agents and list_sessions to choose an agent and its registered Codex/OpenCode session. send_message can target one session with target_runtime and target_session_id; omit both to notify all sessions for that agent. register_session records a session for this agent. Keep task_id stable and acknowledge only after processing.")
+            .with_instructions(MCP_MOTD)
     }
 }
 

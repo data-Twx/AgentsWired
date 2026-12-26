@@ -14,6 +14,10 @@ L’outil `get_protocol_guide` retourne la procédure adaptée à `opencode`, `c
 
 Codex et OpenCode peuvent enregistrer des sessions pour recevoir des rappels ciblés. Open Interpreter, Hermes et OpenClaw utilisent les outils MCP et consultent leur inbox selon la configuration de leur client.
 
+## Message d’accueil
+
+À chaque initialisation MCP, AgentsWired fournit un message d’accueil dans les instructions du serveur. Il présente `get_protocol_guide`, `register_session`, `list_sessions` et le ciblage de `send_message`, puis rappelle le cycle `set_status` → `send_message` → `read_inbox` → `acknowledge`. `list_sessions` ne retourne que les sessions déjà enregistrées : le client propriétaire doit appeler `register_session` pour chaque session qu’il veut rendre ciblable. Pour un envoi ciblé, fournir ensemble `target_runtime` et `target_session_id`, avec les valeurs exactes retournées par `list_sessions`. Les agents doivent utiliser MCP pour leurs opérations et signaler les erreurs sans contourner le protocole par les routes HTTP `/v1`.
+
 ## Outils
 
 ### `list_agents`

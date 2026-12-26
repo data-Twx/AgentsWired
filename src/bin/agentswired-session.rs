@@ -45,13 +45,32 @@ async fn main() -> Result<(), Box<dyn Error>> {
         return Err("session ID must contain 1 to 200 visible characters".into());
     }
 
+    let api_key_env = runtime_key_env(&runtime);
     let api_key = env::var("AGENTSWIRED_API_KEY")
-        .or_else(|_| env::var("CODEX_INTERCOM_KEY"))
-        .or_else(|_| env::var("OPENCODE_INTERCOM_KEY"))
+        .or_else(|_| env::var(api_key_env))
         .map_err(|_| "set AGENTSWIRED_API_KEY or the runtime-specific Wire key")?;
     let base_url = env::var("AGENTSWIRED_URL").unwrap_or_else(|_| "http://127.0.0.1:10240".into());
     register_via_mcp(&base_url, &api_key, &runtime, &session_id).await?;
     Ok(())
+}
+
+fn runtime_key_env(runtime: &str) -> &'static str {
+    match runtime {
+        "codex" => "CODEX_INTERCOM_KEY",
+        "opencode" => "OPENCODE_INTERCOM_KEY",
+        _ => unreachable!("runtime is validated before selecting its key"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runtime_key_env;
+
+    #[test]
+    fn registration_uses_the_key_for_its_runtime() {
+        assert_eq!(runtime_key_env("codex"), "CODEX_INTERCOM_KEY");
+        assert_eq!(runtime_key_env("opencode"), "OPENCODE_INTERCOM_KEY");
+    }
 }
 
 async fn register_via_mcp(
