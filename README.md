@@ -6,7 +6,7 @@
 
 AgentsWired connects agents through an HTTP API and an MCP Streamable HTTP server running in the same Rust process. SQLite keeps messages until they are acknowledged. Each agent has its own Bearer key.
 
-The project includes a presentation site and integrated documentation.
+The project includes a presentation site. See [installation and client setup](INSTALL.md) and the [MCP protocol and tool reference](MCP_SPEC.md).
 
 ## Linux
 

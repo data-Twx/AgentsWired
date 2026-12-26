@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 struct Intercom {
     http: reqwest::Client,
     base: String,
+    internal_token: String,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -58,12 +59,17 @@ struct RegisterSessionArgs {
     runtime: String,
     session_id: String,
 }
+#[derive(Deserialize, JsonSchema)]
+struct ProtocolGuideArgs {
+    client: String,
+}
 
 impl Intercom {
-    fn new(base: String) -> Self {
+    fn new(base: String, internal_token: String) -> Self {
         Self {
             http: reqwest::Client::new(),
             base,
+            internal_token,
             tool_router: Self::tool_router(),
         }
     }
@@ -95,6 +101,7 @@ impl Intercom {
                 format!("{}{}", self.base.trim_end_matches('/'), path),
             )
             .bearer_auth(key);
+        req = req.header("x-agentswired-internal", &self.internal_token);
         if let Some(value) = body {
             req = req.json(&value);
         }
@@ -124,6 +131,40 @@ impl Intercom {
 
 #[tool_router]
 impl Intercom {
+    #[tool(
+        description = "Donne la routine AgentsWired recommandée pour un client : opencode, codex, interpreter, hermes ou openclaw. Si MCP échoue, signale l’erreur et ne bascule pas vers l’API HTTP."
+    )]
+    async fn get_protocol_guide(
+        &self,
+        Parameters(args): Parameters<ProtocolGuideArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let client = args.client.trim().to_ascii_lowercase();
+        let guide = match client.as_str() {
+            "opencode" => {
+                "Routine AgentsWired pour OpenCode : au début, set_status(working); utilise list_agents puis list_sessions pour choisir le bon agent et la bonne session; envoie avec send_message et target_runtime/target_session_id si tu veux viser une session OpenCode ou Codex précise; lis read_inbox, traite le message puis acknowledge; termine par set_status(idle). Si un outil MCP échoue, rapporte l’erreur et attends le dépannage de Wire. Ne contourne pas MCP avec les routes HTTP."
+            }
+            "codex" => {
+                "Routine AgentsWired pour Codex CLI : au début, set_status(working); liste les agents et leurs sessions; adresse les messages par send_message avec la cible exacte si nécessaire; lis read_inbox, traite puis acknowledge; termine par set_status(idle). Pour un rappel sur une session Codex, enregistre-la avec agentswired-session register codex depuis son shell. Si MCP échoue, rapporte l’erreur et n’utilise pas l’API HTTP en secours."
+            }
+            "interpreter" => {
+                "Routine AgentsWired pour Open Interpreter : au début, set_status(working); utilise list_agents et send_message; consulte read_inbox et acquitte après traitement; termine par set_status(idle). Interpreter reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
+            }
+            "hermes" => {
+                "Routine AgentsWired pour Hermes Agent : au début, set_status(working); utilise list_agents et send_message; consulte read_inbox et acquitte après traitement; termine par set_status(idle). Hermes reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
+            }
+            "openclaw" => {
+                "Routine AgentsWired pour OpenClaw : au début, set_status(working); utilise list_agents, list_sessions et send_message; consulte read_inbox, traite puis acknowledge; termine par set_status(idle). Si MCP échoue, rapporte l’erreur et n’utilise pas l’API HTTP en secours."
+            }
+            _ => {
+                return Err(McpError::invalid_params(
+                    "client must be opencode, codex, interpreter, hermes, or openclaw",
+                    None,
+                ));
+            }
+        };
+        Self::result(json!({"client":client,"routine":guide}))
+    }
+
     #[tool(description = "Liste les agents, leurs identifiants et leur état idle/working actuel.")]
     async fn list_agents(
         &self,
@@ -278,7 +319,7 @@ impl ServerHandler for Intercom {
     }
 }
 
-pub fn router(base: String, allowed_host: String) -> Router {
+pub fn router(base: String, allowed_host: String, internal_token: String) -> Router {
     let config = StreamableHttpServerConfig::default().with_allowed_hosts([
         "localhost".to_string(),
         "127.0.0.1".to_string(),
@@ -286,7 +327,7 @@ pub fn router(base: String, allowed_host: String) -> Router {
         allowed_host,
     ]);
     let service = StreamableHttpService::new(
-        move || Ok(Intercom::new(base.clone())),
+        move || Ok(Intercom::new(base.clone(), internal_token.clone())),
         LocalSessionManager::default().into(),
         config,
     );

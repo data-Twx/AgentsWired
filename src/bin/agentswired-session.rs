@@ -50,22 +50,111 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .or_else(|_| env::var("OPENCODE_INTERCOM_KEY"))
         .map_err(|_| "set AGENTSWIRED_API_KEY or the runtime-specific Wire key")?;
     let base_url = env::var("AGENTSWIRED_URL").unwrap_or_else(|_| "http://127.0.0.1:10240".into());
-    let response = reqwest::Client::new()
-        .post(format!(
-            "{}/v1/agents/me/sessions",
-            base_url.trim_end_matches('/')
-        ))
+    register_via_mcp(&base_url, &api_key, &runtime, &session_id).await?;
+    Ok(())
+}
+
+async fn register_via_mcp(
+    base_url: &str,
+    api_key: &str,
+    runtime: &str,
+    session_id: &str,
+) -> Result<(), Box<dyn Error>> {
+    let endpoint = format!("{}/mcp", base_url.trim_end_matches('/'));
+    let client = reqwest::Client::new();
+    let accept = "application/json, text/event-stream";
+    let initialize = client
+        .post(&endpoint)
         .bearer_auth(api_key)
-        .json(&json!({"runtime":runtime,"session_id":session_id}))
+        .header(reqwest::header::ACCEPT, accept)
+        .json(&json!({
+            "jsonrpc":"2.0",
+            "id":1,
+            "method":"initialize",
+            "params":{
+                "protocolVersion":"2025-03-26",
+                "capabilities":{},
+                "clientInfo":{"name":"agentswired-session","version":env!("CARGO_PKG_VERSION")}
+            }
+        }))
+        .send()
+        .await?;
+    let status = initialize.status();
+    let session_header = initialize
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = initialize.text().await?;
+    if !status.is_success() {
+        return Err(format!("AgentsWired MCP initialize returned HTTP {status}: {body}").into());
+    }
+    let initialize_result =
+        parse_mcp_json(&body).ok_or("AgentsWired MCP initialize returned no JSON-RPC response")?;
+    if initialize_result["error"].is_object() {
+        return Err(format!("AgentsWired MCP initialize failed: {initialize_result}").into());
+    }
+    let protocol_version = initialize_result["result"]["protocolVersion"]
+        .as_str()
+        .ok_or("AgentsWired MCP initialize response omitted protocolVersion")?;
+
+    let mut initialized = client
+        .post(&endpoint)
+        .bearer_auth(api_key)
+        .header(reqwest::header::ACCEPT, accept)
+        .header("mcp-protocol-version", protocol_version);
+    if let Some(session_id) = &session_header {
+        initialized = initialized.header("mcp-session-id", session_id);
+    }
+    let response = initialized
+        .json(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await?;
+        return Err(
+            format!("AgentsWired MCP initialization returned HTTP {status}: {body}").into(),
+        );
+    }
+
+    let mut call = client
+        .post(&endpoint)
+        .bearer_auth(api_key)
+        .header(reqwest::header::ACCEPT, accept)
+        .header("mcp-protocol-version", protocol_version);
+    if let Some(session_id) = session_header {
+        call = call.header("mcp-session-id", session_id);
+    }
+    let response = call
+        .json(&json!({
+            "jsonrpc":"2.0",
+            "id":2,
+            "method":"tools/call",
+            "params":{"name":"register_session","arguments":{"runtime":runtime,"session_id":session_id}}
+        }))
         .send()
         .await?;
     let status = response.status();
     let body = response.text().await?;
     if !status.is_success() {
-        return Err(format!("AgentsWired returned HTTP {status}: {body}").into());
+        return Err(
+            format!("AgentsWired MCP register_session returned HTTP {status}: {body}").into(),
+        );
     }
-    println!("{body}");
+    let result = parse_mcp_json(&body).ok_or("AgentsWired MCP returned no JSON-RPC result")?;
+    if result["error"].is_object() || result["result"]["isError"] == true {
+        return Err(format!("AgentsWired MCP tool failed: {result}").into());
+    }
+    println!("{}", result["result"]);
     Ok(())
+}
+
+fn parse_mcp_json(body: &str) -> Option<Value> {
+    body.lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .find_map(|data| serde_json::from_str(data).ok())
+        .or_else(|| serde_json::from_str(body).ok())
 }
 
 fn codex_sessions_root() -> Result<PathBuf, Box<dyn Error>> {

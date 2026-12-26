@@ -2,6 +2,8 @@
 name = "agent_comms_api"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
+description = "Lightweight Rust API and MCP message bus for AI agents"
 
 [dependencies]
 axum = "0.8.9"

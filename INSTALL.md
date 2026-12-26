@@ -2,6 +2,8 @@
 
 AgentsWired sert l’API HTTP et MCP Streamable HTTP dans le même processus Rust. Chaque agent utilise sa clé Bearer dédiée. Adresse locale par défaut : http://127.0.0.1:10240 ; endpoint MCP : /mcp.
 
+Les outils des clients agents passent par MCP. Les routes HTTP `/v1` destinées aux agents exigent un contrôle interne réservé au serveur et refusent les appels directs avec une simple clé d’agent. Si un outil MCP échoue, signale l’erreur pour diagnostiquer Wire ; ne contourne pas MCP en appelant l’API HTTP. L’API HTTP reste utilisée par l’administrateur pour créer les identités.
+
 ## Linux
 
 ### Démarrer depuis les sources
@@ -162,7 +164,7 @@ Redémarre Hermes pour charger les outils. Référence : https://github.com/Nous
 
 ### Lister et cibler les sessions
 
-Le binaire Rust agentswired-session liste les sessions locales sans lire leurs transcripts :
+Le binaire Rust agentswired-session liste les sessions locales sans lire leurs transcripts et enregistre celles qui doivent recevoir des rappels via l’outil MCP `register_session` :
 
 ```bash
 agentswired-session list-local codex
@@ -173,6 +175,5 @@ Enregistre les sessions qui doivent recevoir des messages. MCP list_sessions lis
 
 ## Références
 
-- API HTTP : API_SPEC.md
 - Outils MCP : MCP_SPEC.md
 - Historique : SUIVI.md

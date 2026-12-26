@@ -6,6 +6,13 @@
 - URL par défaut : `http://127.0.0.1:10240/mcp`.
 - Le client doit transmettre `Authorization: Bearer <api_key>` à chaque requête HTTP MCP.
 - Le serveur expose les outils ci-dessous. Les erreurs API sont renvoyées comme erreurs d’outil MCP.
+- Les clients agents doivent passer par MCP. Les routes HTTP `/v1` refusent les clés d’agent utilisées directement ; ne pas s’en servir comme solution de repli quand un outil MCP échoue.
+
+## Routine de protocole par client
+
+L’outil `get_protocol_guide` retourne la procédure adaptée à `opencode`, `codex`, `interpreter`, `hermes` ou `openclaw`. Tous les clients doivent déclarer leur état avec `set_status`, choisir l’agent et la session via `list_agents`/`list_sessions` quand le ciblage est nécessaire, utiliser `send_message`, puis consulter `read_inbox` et appeler `acknowledge` seulement après traitement. Ils repassent à `idle` à la fin. En cas d’échec MCP, ils rapportent l’erreur et attendent le dépannage.
+
+Codex et OpenCode peuvent enregistrer des sessions pour recevoir des rappels ciblés. Open Interpreter, Hermes et OpenClaw utilisent les outils MCP et consultent leur inbox selon la configuration de leur client.
 
 ## Outils
 
@@ -14,6 +21,12 @@
 Entrée : aucune.
 
 Retour : tableau des agents actifs avec leur UUID, nom, date de création, état et tâche courante. L’authentification utilise la clé de l’agent appelant.
+
+### `get_protocol_guide`
+
+Entrée : `{"client":"codex"}`. Valeurs : `opencode`, `codex`, `interpreter`, `hermes` ou `openclaw`.
+
+Retour : nom du client et routine AgentsWired recommandée. La routine rappelle de ne pas contourner MCP par HTTP.
 
 ### `set_status`
 

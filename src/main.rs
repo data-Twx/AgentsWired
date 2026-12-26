@@ -23,6 +23,7 @@ use uuid::Uuid;
 struct AppState {
     db: SqlitePool,
     admin_hash: String,
+    internal_mcp_token: String,
     codex_cli_path: String,
     opencode_cli_path: String,
 }
@@ -158,6 +159,12 @@ fn authorize_admin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError
 }
 
 async fn authorize_agent(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
+    let internal_token = headers
+        .get("x-agentswired-internal")
+        .and_then(|value| value.to_str().ok());
+    if internal_token != Some(state.internal_mcp_token.as_str()) {
+        return Err(ApiError::Unauthorized);
+    }
     let hash = token_hash(bearer(headers)?);
     sqlx::query_as::<_, AgentIdentity>(
         "SELECT id FROM agents WHERE token_hash = ?1 AND active = TRUE",
@@ -312,7 +319,7 @@ async fn list_agent_sessions(
 }
 
 fn queue_session_wakeup(cli_path: String, runtime: String, session_id: String) {
-    const REMINDER: &str = "Intercom : un nouveau message est disponible. Consulte read_inbox et traite-le selon les consignes de cette session.";
+    const REMINDER: &str = "AgentsWired : Un nouveau message du Wire t’attend. Consulte read_inbox et traite-le selon les consignes de cette session.";
     let mut command = Command::new(cli_path);
     match runtime.as_str() {
         "codex" => {
@@ -471,9 +478,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .connect_with(db_options)
         .await?;
     sqlx::migrate!().run(&db).await?;
+    let internal_mcp_token = format!(
+        "aw_internal_{}_{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
     let state = AppState {
         db,
         admin_hash: token_hash(&admin),
+        internal_mcp_token: internal_mcp_token.clone(),
         codex_cli_path: codex_cli_path(),
         opencode_cli_path: env::var("OPENCODE_CLI_PATH").unwrap_or_else(|_| "opencode".into()),
     };
@@ -489,7 +502,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
-        .merge(mcp::router(format!("http://{addr}"), addr.to_string()));
+        .merge(mcp::router(
+            format!("http://{addr}"),
+            addr.to_string(),
+            internal_mcp_token,
+        ));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "agent communication API started");
     axum::serve(listener, app).await?;
@@ -519,6 +536,7 @@ mod tests {
         AppState {
             db,
             admin_hash: token_hash(ADMIN),
+            internal_mcp_token: "synthetic-internal-token".into(),
             codex_cli_path: "/no-such-codex-binary-in-tests".into(),
             opencode_cli_path: "/no-such-opencode-binary-in-tests".into(),
         }
@@ -529,6 +547,10 @@ mod tests {
         headers.insert(
             AUTHORIZATION,
             format!("Bearer {token}").parse().expect("valid header"),
+        );
+        headers.insert(
+            "x-agentswired-internal",
+            "synthetic-internal-token".parse().expect("valid header"),
         );
         headers
     }
@@ -640,6 +662,22 @@ mod tests {
     async fn synthetic_invalid_agent_key_is_rejected() {
         let state = test_state().await;
         let result = list_agents(State(state), bearer_header("synthetic-wrong-key")).await;
+        assert!(matches!(result, Err(ApiError::Unauthorized)));
+    }
+
+    #[tokio::test]
+    async fn synthetic_direct_agent_api_call_without_mcp_token_is_rejected() {
+        let state = test_state().await;
+        let agent = make_agent(&state, "synthetic-direct-api").await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            AUTHORIZATION,
+            format!("Bearer {}", agent.api_key)
+                .parse()
+                .expect("valid bearer header"),
+        );
+
+        let result = list_agents(State(state), headers).await;
         assert!(matches!(result, Err(ApiError::Unauthorized)));
     }
 }
