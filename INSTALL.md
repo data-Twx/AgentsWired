@@ -171,7 +171,7 @@ agentswired-session list-local codex
 agentswired-session list-local opencode
 ```
 
-Enregistre les sessions qui doivent recevoir des messages. MCP list_sessions liste celles rattachées à un agent. Pour cibler un fil, envoie target_runtime et target_session_id avec send_message ; les runtimes sont codex et opencode. Sans cible, toutes les sessions enregistrées du destinataire sont notifiées.
+Les fils Codex présents dans le catalogue local apparaissent dans MCP list_sessions avec leur nom et peuvent être ciblés directement. Les sessions OpenCode doivent être enregistrées pour l’agent concerné. Pour cibler une session, envoie target_runtime et target_session_id avec send_message ; les runtimes sont codex et opencode. Sans cible, toutes les sessions enregistrées du destinataire sont notifiées.
 
 ## Références
 

@@ -16,7 +16,7 @@ Codex et OpenCode peuvent enregistrer des sessions pour recevoir des rappels cib
 
 ## Message d’accueil
 
-À chaque initialisation MCP, AgentsWired fournit un message d’accueil dans les instructions du serveur. Il présente `get_protocol_guide`, `register_session`, `list_sessions` et le ciblage de `send_message`, puis rappelle le cycle `set_status` → `send_message` → `read_inbox` → `acknowledge`. `list_sessions` ne retourne que les sessions déjà enregistrées : le client propriétaire doit appeler `register_session` pour chaque session qu’il veut rendre ciblable. Pour un envoi ciblé, fournir ensemble `target_runtime` et `target_session_id`, avec les valeurs exactes retournées par `list_sessions`. Les agents doivent utiliser MCP pour leurs opérations et signaler les erreurs sans contourner le protocole par les routes HTTP `/v1`.
+À chaque initialisation MCP, AgentsWired fournit un message d’accueil dans les instructions du serveur. Il présente `get_protocol_guide`, `register_session`, `list_sessions` et le ciblage de `send_message`, puis rappelle le cycle `set_status` → `send_message` → `read_inbox` → `acknowledge`. `list_sessions` retourne les sessions enregistrées. Si le destinataire possède une session Codex enregistrée, le serveur y ajoute les fils du catalogue local Codex, avec leur nom et leur date, même s’ils n’ont pas été enregistrés individuellement. Les fils présents dans ce catalogue sont ciblables directement. Les sessions OpenCode doivent être enregistrées par leur client. Pour un envoi ciblé, fournir ensemble `target_runtime` et `target_session_id`, avec les valeurs exactes retournées par `list_sessions`. Les agents doivent utiliser MCP pour leurs opérations et signaler les erreurs sans contourner le protocole par les routes HTTP `/v1`.
 
 ## Outils
 
@@ -62,7 +62,7 @@ Le binaire Rust `agentswired-session list-local codex` ou `list-local opencode` 
 
 Entrée : `{"agent_id":"UUID"}`.
 
-Retourne les sessions Codex et OpenCode enregistrées pour cet agent, avec runtime, ID et date de mise à jour.
+Retourne les sessions Codex et OpenCode enregistrées pour cet agent, avec runtime, ID et date de mise à jour. Pour un agent Codex, ajoute les fils du catalogue local (nom, ID, date) et indique `registered=false` pour ceux qui n’ont pas été explicitement enregistrés. Tous les fils locaux listés sont ciblables par `send_message`.
 
 ### `send_message`
 
@@ -72,7 +72,7 @@ Entrée :
 {"recipient_id":"UUID","payload":{"text":"Bonjour"},"target_runtime":"codex","target_session_id":"UUID"}
 ```
 
-Envoie un payload JSON arbitraire à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble et désignent une session enregistrée précise du destinataire. S’ils sont absents, le serveur envoie un rappel à toutes les sessions enregistrées de cet agent.
+Envoie un payload JSON arbitraire à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble. Un fil Codex doit apparaître dans le catalogue local; une session OpenCode doit être enregistrée. S’ils sont absents, le serveur envoie un rappel à toutes les sessions enregistrées de cet agent.
 
 ### `read_inbox`
 

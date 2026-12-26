@@ -17,9 +17,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const MCP_MOTD: &str = "Bienvenue dans AgentsWired. Utilise uniquement MCP pour communiquer ; ne contourne jamais un outil en appelant directement les routes HTTP /v1.\n\
-Outils : get_protocol_guide(client) donne la routine propre à ton client ; list_agents et list_sessions(agent_id) aident à choisir le destinataire. list_sessions montre seulement les sessions enregistrées. Chaque client doit enregistrer ses sessions avec register_session(runtime, session_id).\n\
-Ciblage : appelle send_message avec recipient_id et payload ; pour viser une session précise, ajoute target_runtime (codex ou opencode) et target_session_id avec les identifiants exacts renvoyés par list_sessions. Renseigne toujours les deux champs ensemble.\n\
-Routine : set_status(working), choisis l’agent et la session, envoie avec send_message, consulte read_inbox, traite le message puis acknowledge, et termine par set_status(idle). Si la session voulue n’apparaît pas, fais-la enregistrer par son client. Si un outil MCP échoue, signale l’erreur et attends le dépannage au lieu d’utiliser l’API HTTP.";
+Outils : get_protocol_guide(client) donne la routine propre à ton client ; list_agents et list_sessions(agent_id) aident à choisir le destinataire. Pour un agent Codex, list_sessions inclut aussi le catalogue local des fils Codex, avec leur nom et date.\n\
+Ciblage : appelle send_message avec recipient_id et payload ; pour viser une session précise, ajoute target_runtime (codex ou opencode) et target_session_id avec les identifiants exacts renvoyés par list_sessions. Les fils du catalogue local Codex peuvent être ciblés directement; une session OpenCode doit être enregistrée. Renseigne toujours les deux champs ensemble.\n\
+Routine : set_status(working), choisis l’agent et la session, envoie avec send_message, consulte read_inbox, traite le message puis acknowledge, et termine par set_status(idle). Si un fil Codex local manque au catalogue, enregistre-le depuis son client. Si une session OpenCode manque, fais-la enregistrer par son client. Si un outil MCP échoue, signale l’erreur et attends le dépannage au lieu d’utiliser l’API HTTP.";
 
 #[derive(Clone)]
 struct Intercom {
@@ -134,6 +134,36 @@ impl Intercom {
     }
 }
 
+fn merge_local_codex_sessions(sessions: &mut Value, local: &Value) {
+    let (Some(rows), Some(local_rows)) = (sessions.as_array_mut(), local.as_array()) else {
+        return;
+    };
+    for row in rows.iter_mut() {
+        row["registered"] = json!(true);
+    }
+    for local_session in local_rows {
+        let Some(session_id) = local_session["session_id"].as_str() else {
+            continue;
+        };
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|row| row["runtime"] == "codex" && row["session_id"] == session_id)
+        {
+            row["thread_name"] = local_session["thread_name"].clone();
+            row["local_catalog"] = json!(true);
+        } else {
+            rows.push(json!({
+                "runtime":"codex",
+                "session_id":session_id,
+                "thread_name":local_session["thread_name"],
+                "updated_at":local_session["updated_at"],
+                "registered":false,
+                "local_catalog":true
+            }));
+        }
+    }
+}
+
 #[tool_router]
 impl Intercom {
     #[tool(
@@ -146,10 +176,10 @@ impl Intercom {
         let client = args.client.trim().to_ascii_lowercase();
         let guide = match client.as_str() {
             "opencode" => {
-                "Routine AgentsWired pour OpenCode : au début, set_status(working); utilise list_agents puis list_sessions(agent_id) pour choisir un destinataire et une session déjà enregistrée. Les sessions absentes doivent être enregistrées par leur client avec register_session(runtime=opencode, session_id=<id>). Envoie avec send_message(recipient_id, payload, target_runtime=opencode|codex, target_session_id=<id>) pour viser exactement une session; renseigne ensemble les deux champs cible. Lis read_inbox, traite puis acknowledge, et termine par set_status(idle). En cas d’échec MCP, rapporte-le et attends le dépannage; n’appelle pas les routes HTTP /v1."
+                "Routine AgentsWired pour OpenCode : au début, set_status(working); utilise list_agents puis list_sessions(agent_id) pour choisir l’agent et son fil. Pour codex-main, la liste inclut les fils Codex locaux avec leur nom, y compris ceux pas encore enregistrés. Pour OpenCode, la session doit être enregistrée par son client avec register_session(runtime=opencode, session_id=<id>). Envoie avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>) pour viser exactement le fil choisi; renseigne ensemble les deux champs cible. Lis read_inbox, traite puis acknowledge, et termine par set_status(idle). En cas d’échec MCP, rapporte-le et attends le dépannage; n’appelle pas les routes HTTP /v1."
             }
             "codex" => {
-                "Routine AgentsWired pour Codex CLI : au début, set_status(working); utilise list_agents puis list_sessions(agent_id) pour choisir un destinataire et une session enregistrée. Une session Codex absente doit s’enregistrer depuis son fil avec agentswired-session register codex [thread_id]. Envoie avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>) pour viser exactement une session; renseigne ensemble les deux champs cible. Lis read_inbox, traite puis acknowledge, et termine par set_status(idle). En cas d’échec MCP, rapporte-le et n’utilise pas les routes HTTP /v1 en secours."
+                "Routine AgentsWired pour Codex CLI : au début, set_status(working); utilise list_agents puis list_sessions(agent_id) pour choisir un destinataire et une session. Les fils locaux apparaissent dans le catalogue; une session Codex absente du catalogue peut s’enregistrer depuis son fil avec agentswired-session register codex [thread_id]. Envoie avec send_message(recipient_id, payload, target_runtime=codex|opencode, target_session_id=<id>) pour viser exactement une session; renseigne ensemble les deux champs cible. Lis read_inbox, traite puis acknowledge, et termine par set_status(idle). En cas d’échec MCP, rapporte-le et n’utilise pas les routes HTTP /v1 en secours."
             }
             "interpreter" => {
                 "Routine AgentsWired pour Open Interpreter : au début, set_status(working); utilise list_agents et send_message; consulte read_inbox et acquitte après traitement; termine par set_status(idle). Interpreter reçoit ses messages par polling MCP. En cas d’échec MCP, signale-le et n’appelle pas directement l’API HTTP."
@@ -186,7 +216,7 @@ impl Intercom {
         )
     }
     #[tool(
-        description = "Liste les sessions Codex et OpenCode enregistrées pour un agent. Fournis l'UUID de l'agent destinataire."
+        description = "Liste les sessions enregistrées pour un agent. Pour un agent Codex déjà amorcé, inclut tous les threads locaux avec leur nom et date, même non enregistrés; utilise l'ID exact d'un résultat avec send_message pour choisir le thread. Fournis l'UUID de l'agent destinataire."
     )]
     async fn list_sessions(
         &self,
@@ -197,15 +227,25 @@ impl Intercom {
             .agent_id
             .parse::<uuid::Uuid>()
             .map_err(|_| McpError::invalid_params("agent_id must be an agent UUID", None))?;
-        Self::result(
-            self.request(
+        let key = Self::bearer(&parts)?;
+        let mut sessions = self
+            .request(
                 reqwest::Method::GET,
                 &format!("/v1/agents/{agent_id}/sessions"),
                 None,
-                Self::bearer(&parts)?,
+                key,
             )
-            .await?,
-        )
+            .await?;
+        let has_codex_session = sessions
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["runtime"] == "codex"));
+        if has_codex_session {
+            let local = self
+                .request(reqwest::Method::GET, "/v1/sessions/local/codex", None, key)
+                .await?;
+            merge_local_codex_sessions(&mut sessions, &local);
+        }
+        Self::result(sessions)
     }
     #[tool(
         description = "Déclare ton état idle ou working. Pour working, ajoute éventuellement current_task; l'état expire après lease_minutes (30 par défaut, maximum 120). Déclare idle quand tu as terminé."
@@ -264,7 +304,9 @@ impl Intercom {
             .await?,
         )
     }
-    #[tool(description = "Envoie une tâche ou un message JSON à un autre agent.")]
+    #[tool(
+        description = "Envoie un message JSON. Pour un ciblage précis, fournis target_runtime et target_session_id ensemble; les fils du catalogue local listés pour Codex sont directement ciblables."
+    )]
     async fn send_message(
         &self,
         Extension(parts): Extension<Parts>,
@@ -312,6 +354,34 @@ impl Intercom {
             )
             .await?,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_local_codex_sessions;
+    use serde_json::json;
+
+    #[test]
+    fn local_codex_catalog_makes_unregistered_threads_selectable() {
+        let mut sessions = json!([
+            {"runtime":"codex","session_id":"registered-thread","updated_at":"2026-12-25T10:00:00Z"},
+            {"runtime":"opencode","session_id":"ses_registered","updated_at":"2026-12-25T11:00:00Z"}
+        ]);
+        let local = json!([
+            {"session_id":"registered-thread","thread_name":"Registered thread","updated_at":"2026-12-25T10:00:00Z"},
+            {"session_id":"new-thread","thread_name":"Chosen Codex thread","updated_at":"2026-12-26T14:00:00Z"}
+        ]);
+
+        merge_local_codex_sessions(&mut sessions, &local);
+
+        assert_eq!(sessions.as_array().unwrap().len(), 3);
+        assert_eq!(sessions[0]["registered"], true);
+        assert_eq!(sessions[0]["thread_name"], "Registered thread");
+        assert_eq!(sessions[2]["session_id"], "new-thread");
+        assert_eq!(sessions[2]["thread_name"], "Chosen Codex thread");
+        assert_eq!(sessions[2]["registered"], false);
+        assert_eq!(sessions[2]["local_catalog"], true);
     }
 }
 

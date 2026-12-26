@@ -15,7 +15,10 @@ use sqlx::{
     FromRow, SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use std::{env, io, net::SocketAddr, process::Command, str::FromStr};
+use std::{
+    collections::HashSet, env, fs, io, net::SocketAddr, path::PathBuf, process::Command,
+    str::FromStr,
+};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
@@ -26,6 +29,7 @@ struct AppState {
     internal_mcp_token: String,
     codex_cli_path: String,
     opencode_cli_path: String,
+    codex_session_index_path: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -127,6 +131,12 @@ struct AgentSession {
     runtime: String,
     session_id: String,
     updated_at: DateTime<Utc>,
+}
+#[derive(Serialize)]
+struct LocalCodexSession {
+    session_id: String,
+    thread_name: String,
+    updated_at: Option<String>,
 }
 #[derive(Deserialize)]
 struct RegisterSession {
@@ -318,6 +328,70 @@ async fn list_agent_sessions(
     Ok(Json(sessions))
 }
 
+fn codex_session_index_path() -> Option<PathBuf> {
+    if let Ok(root) = env::var("CODEX_HOME") {
+        return Some(PathBuf::from(root).join("session_index.jsonl"));
+    }
+    env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
+        .ok()
+        .map(|home| PathBuf::from(home).join(".codex/session_index.jsonl"))
+}
+
+fn read_local_codex_sessions(
+    path: Option<&std::path::Path>,
+) -> Result<Vec<LocalCodexSession>, ApiError> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            tracing::warn!(%error, "could not read Codex session index");
+            return Err(ApiError::Internal);
+        }
+    };
+    let mut sessions = Vec::new();
+    for line in contents.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(session_id) = value["id"].as_str() else {
+            continue;
+        };
+        if Uuid::parse_str(session_id).is_err() {
+            continue;
+        }
+        let thread_name = value["thread_name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Thread sans titre")
+            .to_owned();
+        sessions.push(LocalCodexSession {
+            session_id: session_id.to_owned(),
+            thread_name,
+            updated_at: value["updated_at"].as_str().map(str::to_owned),
+        });
+    }
+    sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    let mut seen = HashSet::new();
+    sessions.retain(|session| seen.insert(session.session_id.clone()));
+    sessions.truncate(500);
+    Ok(sessions)
+}
+
+async fn list_local_codex_sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<LocalCodexSession>>, ApiError> {
+    authorize_agent(&state, &headers).await?;
+    Ok(Json(read_local_codex_sessions(
+        state.codex_session_index_path.as_deref(),
+    )?))
+}
+
 fn queue_session_wakeup(cli_path: String, runtime: String, session_id: String) {
     const REMINDER: &str = "AgentsWired : Un nouveau message du Wire t’attend. Consulte read_inbox et traite-le selon les consignes de cette session.";
     let mut command = Command::new(cli_path);
@@ -400,7 +474,18 @@ async fn send_message(
     let sessions = if let Some((runtime, session_id)) = target {
         let registered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE agent_id=?1 AND runtime=?2 AND session_id=?3)")
             .bind(body.recipient_id).bind(&runtime).bind(&session_id).fetch_one(&state.db).await?;
-        if !registered {
+        let recipient_is_codex_agent = runtime == "codex"
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE agent_id=?1 AND runtime='codex')",
+            )
+            .bind(body.recipient_id)
+            .fetch_one(&state.db)
+            .await?;
+        let exists_in_local_codex_index = recipient_is_codex_agent
+            && read_local_codex_sessions(state.codex_session_index_path.as_deref())?
+                .iter()
+                .any(|session| session.session_id == session_id);
+        if !registered && !exists_in_local_codex_index {
             return Err(ApiError::NotFound);
         }
         vec![(runtime, session_id)]
@@ -489,11 +574,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         internal_mcp_token: internal_mcp_token.clone(),
         codex_cli_path: codex_cli_path(),
         opencode_cli_path: env::var("OPENCODE_CLI_PATH").unwrap_or_else(|_| "opencode".into()),
+        codex_session_index_path: codex_session_index_path(),
     };
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1/agents", get(list_agents).post(create_agent))
         .route("/v1/agents/{id}/sessions", get(list_agent_sessions))
+        .route("/v1/sessions/local/codex", get(list_local_codex_sessions))
         .route("/v1/agents/me/status", post(update_agent_status))
         .route("/v1/agents/me/codex-session", post(register_codex_session))
         .route("/v1/agents/me/sessions", post(register_session))
@@ -539,6 +626,7 @@ mod tests {
             internal_mcp_token: "synthetic-internal-token".into(),
             codex_cli_path: "/no-such-codex-binary-in-tests".into(),
             opencode_cli_path: "/no-such-opencode-binary-in-tests".into(),
+            codex_session_index_path: None,
         }
     }
 
@@ -656,6 +744,62 @@ mod tests {
         .await
         .expect("acknowledged message should leave the unread inbox");
         assert!(unread.is_empty());
+    }
+
+    #[tokio::test]
+    async fn synthetic_target_can_select_unregistered_local_codex_thread() {
+        let mut state = test_state().await;
+        let sender = make_agent(&state, "synthetic-opencode").await;
+        let recipient = make_agent(&state, "synthetic-codex").await;
+        let thread_id = Uuid::new_v4();
+        let seed_thread_id = Uuid::new_v4();
+        register_session_for_agent(
+            &state,
+            recipient.agent.id,
+            "codex",
+            seed_thread_id.to_string(),
+        )
+        .await
+        .expect("synthetic Codex agent should register a seed thread");
+        let index_path =
+            env::temp_dir().join(format!("agentswired-session-index-{thread_id}.jsonl"));
+        fs::write(
+            &index_path,
+            format!(
+                "{}\n",
+                json!({
+                    "id":thread_id,
+                    "thread_name":"Synthetic destination thread",
+                    "updated_at":"2026-12-26T14:00:00Z"
+                })
+            ),
+        )
+        .expect("synthetic session index should be written");
+        state.codex_session_index_path = Some(index_path.clone());
+
+        let Json(catalog) =
+            list_local_codex_sessions(State(state.clone()), bearer_header(&sender.api_key))
+                .await
+                .expect("MCP caller should be able to inspect the local Codex catalog");
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].session_id, thread_id.to_string());
+        assert_eq!(catalog[0].thread_name, "Synthetic destination thread");
+
+        let (status, Json(sent)) = send_message(
+            State(state),
+            bearer_header(&sender.api_key),
+            Json(SendMessage {
+                recipient_id: recipient.agent.id,
+                payload: json!({"text":"synthetic targeted message"}),
+                target_runtime: Some("codex".into()),
+                target_session_id: Some(thread_id.to_string()),
+            }),
+        )
+        .await
+        .expect("a discovered local Codex thread should be targetable");
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(sent.payload["text"], "synthetic targeted message");
+        fs::remove_file(index_path).expect("synthetic session index should be removed");
     }
 
     #[tokio::test]
