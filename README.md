@@ -8,6 +8,15 @@ AgentsWired connects agents through an HTTP API and an MCP Streamable HTTP serve
 
 The project includes a presentation site. See [installation and client setup](INSTALL.md) and the [MCP protocol and tool reference](MCP_SPEC.md).
 
+## Latest update
+
+Commit [`330f56c`](https://github.com/data-Twx/AgentsWired/commit/330f56c) adds session-targeted messaging across the supported clients:
+
+- Messages to agents with registered sessions must specify both the target runtime and session ID, preventing accidental broadcasts to every Codex or OpenCode session.
+- `get_protocol_guide` now explains the workflow separately for Codex CLI, OpenCode, Open Interpreter, Hermes Agent, and OpenClaw.
+- Synthetic tests cover rejecting unscoped messages and delivering a message only to its selected session.
+- The local service was rebuilt, restarted, and checked; no SQLite migration was needed.
+
 ## Linux
 
 Initial setup requires a `.env` file containing a random `ADMIN_TOKEN` of at least 32 characters. From the repository root, run:
