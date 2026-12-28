@@ -34,6 +34,7 @@ struct AppState {
     codex_cli_path: String,
     opencode_cli_path: String,
     interpreter_cli_path: String,
+    hermes_cli_path: String,
     codex_session_index_path: Option<PathBuf>,
 }
 
@@ -594,6 +595,9 @@ fn session_wakeup_command(cli_path: &str, runtime: &str, session_id: &str) -> Op
         "interpreter" => {
             command.args(["queue", "--thread", session_id, "--message", &reminder]);
         }
+        "hermes" => {
+            command.args(["--resume", session_id, "-z", &reminder]);
+        }
         _ => return None,
     }
     Some(command)
@@ -664,6 +668,24 @@ fn interpreter_cli_path() -> String {
     "interpreter".into()
 }
 
+fn hermes_cli_path() -> String {
+    if let Ok(path) = env::var("HERMES_CLI_PATH") {
+        return path;
+    }
+    if let Ok(home) = env::var("HOME").or_else(|_| env::var("USERPROFILE")) {
+        let binary = if cfg!(windows) {
+            "hermes.exe"
+        } else {
+            "hermes"
+        };
+        let local_path = PathBuf::from(home).join(".local/bin").join(binary);
+        if local_path.is_file() {
+            return local_path.to_string_lossy().into_owned();
+        }
+    }
+    "hermes".into()
+}
+
 async fn send_message(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -686,6 +708,18 @@ async fn send_message(
             ));
         }
     };
+    if target.is_none() {
+        let recipient_has_sessions: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE agent_id=?1)")
+                .bind(body.recipient_id)
+                .fetch_one(&state.db)
+                .await?;
+        if recipient_has_sessions {
+            return Err(ApiError::BadRequest(
+                "messages to an agent with registered sessions must include target_runtime and target_session_id from list_sessions",
+            ));
+        }
+    }
     let sessions = if let Some((runtime, session_id)) = target {
         let registered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE agent_id=?1 AND runtime=?2 AND session_id=?3)")
             .bind(body.recipient_id).bind(&runtime).bind(&session_id).fetch_one(&state.db).await?;
@@ -730,6 +764,12 @@ async fn send_message(
             }
             "interpreter" => {
                 let cli_path = state.interpreter_cli_path.clone();
+                tokio::task::spawn_blocking(move || {
+                    queue_session_wakeup(cli_path, runtime, session_id)
+                });
+            }
+            "hermes" => {
+                let cli_path = state.hermes_cli_path.clone();
                 tokio::task::spawn_blocking(move || {
                     queue_session_wakeup(cli_path, runtime, session_id)
                 });
@@ -821,6 +861,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         codex_cli_path: codex_cli_path(),
         opencode_cli_path: env::var("OPENCODE_CLI_PATH").unwrap_or_else(|_| "opencode".into()),
         interpreter_cli_path: interpreter_cli_path(),
+        hermes_cli_path: hermes_cli_path(),
         codex_session_index_path: codex_session_index_path(),
     };
     let app = Router::new()
@@ -878,6 +919,7 @@ mod tests {
             codex_cli_path: "/no-such-codex-binary-in-tests".into(),
             opencode_cli_path: "/no-such-opencode-binary-in-tests".into(),
             interpreter_cli_path: "/no-such-interpreter-binary-in-tests".into(),
+            hermes_cli_path: "/no-such-hermes-binary-in-tests".into(),
             codex_session_index_path: None,
         }
     }
@@ -1179,6 +1221,81 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn synthetic_messages_require_an_exact_session_target() {
+        let state = test_state().await;
+        for (runtime, sender_name, recipient_name) in [
+            (
+                "codex",
+                "synthetic-codex-sender",
+                "synthetic-codex-recipient",
+            ),
+            (
+                "opencode",
+                "synthetic-opencode-sender",
+                "synthetic-opencode-recipient",
+            ),
+        ] {
+            let sender = make_agent(&state, sender_name).await;
+            let recipient = make_agent(&state, recipient_name).await;
+            let selected_session = format!("{runtime}-selected-session");
+            let other_session = format!("{runtime}-other-session");
+
+            for session_id in [&selected_session, &other_session] {
+                register_session_for_agent(&state, recipient.agent.id, runtime, session_id.clone())
+                    .await
+                    .expect("synthetic client session should register");
+            }
+
+            let unscoped = send_message(
+                State(state.clone()),
+                bearer_header(&sender.api_key),
+                Json(SendMessage {
+                    recipient_id: recipient.agent.id,
+                    payload: json!({"text":"synthetic unscoped message"}),
+                    target_runtime: None,
+                    target_session_id: None,
+                }),
+            )
+            .await;
+            assert!(matches!(unscoped, Err(ApiError::BadRequest(_))));
+
+            let (status, Json(sent)) = send_message(
+                State(state.clone()),
+                bearer_header(&sender.api_key),
+                Json(SendMessage {
+                    recipient_id: recipient.agent.id,
+                    payload: json!({"text":"synthetic targeted message"}),
+                    target_runtime: Some(runtime.into()),
+                    target_session_id: Some(selected_session.clone()),
+                }),
+            )
+            .await
+            .expect("an exact client session target should be accepted");
+            assert_eq!(status, StatusCode::CREATED);
+            assert_eq!(
+                sent.target_session_id.as_deref(),
+                Some(selected_session.as_str())
+            );
+
+            for (session_id, expected_count) in [(&selected_session, 1), (&other_session, 0)] {
+                let Json(messages) = inbox(
+                    State(state.clone()),
+                    bearer_header(&recipient.api_key),
+                    Query(InboxQuery {
+                        limit: Some(50),
+                        unacknowledged_only: Some(true),
+                        runtime: Some(runtime.into()),
+                        session_id: Some(session_id.clone()),
+                    }),
+                )
+                .await
+                .expect("client session should read its filtered inbox");
+                assert_eq!(messages.len(), expected_count);
+            }
+        }
+    }
+
     #[test]
     fn interpreter_wakeup_queues_a_session_specific_mcp_reminder() {
         let command = session_wakeup_command(
@@ -1197,6 +1314,23 @@ mod tests {
         );
         assert!(args[4].contains("runtime=interpreter"));
         assert!(args[4].contains("session_id=interpreter-session-123"));
+    }
+
+    #[test]
+    fn hermes_wakeup_resumes_the_target_session_with_an_mcp_reminder() {
+        let command = session_wakeup_command(
+            "/home/test/.local/bin/hermes",
+            "hermes",
+            "hermes-session-123",
+        )
+        .expect("Hermes should have a direct session wake command");
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(&args[..3], ["--resume", "hermes-session-123", "-z"]);
+        assert!(args[3].contains("runtime=hermes"));
+        assert!(args[3].contains("session_id=hermes-session-123"));
     }
 
     #[tokio::test]

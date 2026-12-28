@@ -10,13 +10,13 @@
 
 ## Routine de protocole par client
 
-L’outil `get_protocol_guide` retourne la procédure adaptée à `opencode`, `codex`, `interpreter`, `hermes` ou `openclaw`. Au début d’un travail, un client déclare son projet et sa tâche avec `set_status`; Codex et OpenCode publient aussi l’activité de chaque thread avec `set_session_status`. Avant de démarrer ou d’envoyer, le client consulte `list_agents` et `list_sessions`. Si une session travaille sur le même projet et sur une tâche qui se chevauche, il la contacte pour coordonner; s’il n’y a pas de chevauchement, aucun message n’est nécessaire. Il choisit le fil adapté pour le ciblage précis, ou envoie à l’agent sans cible s’il ne trouve pas de fil pertinent. Les clients marquent leur état `idle` à la fin, puis consultent `read_inbox` et appellent `acknowledge` seulement après traitement. En cas d’échec MCP, ils rapportent l’erreur et attendent le dépannage.
+L’outil `get_protocol_guide` retourne la procédure adaptée à `opencode`, `codex`, `interpreter`, `hermes` ou `openclaw`. Au début d’un travail, un client déclare son projet et sa tâche avec `set_status`; chaque thread actif publie aussi son activité avec `set_session_status`. Avant de démarrer ou d’envoyer, le client consulte `list_agents` et `list_sessions`. Si une session travaille sur le même projet et sur une tâche qui se chevauche, il la contacte pour coordonner; s’il n’y a pas de chevauchement, aucun message n’est nécessaire. Dès que le destinataire possède une session enregistrée, l’envoi doit viser explicitement le runtime et l’ID retournés par `list_sessions`. Les envois sans cible sont refusés pour éviter les messages et notifications dans toutes les sessions d’un agent. Les clients marquent leur état `idle` à la fin, puis consultent `read_inbox` et appellent `acknowledge` seulement après traitement. En cas d’échec MCP, ils rapportent l’erreur et attendent le dépannage.
 
-Codex, OpenCode, Open Interpreter, Hermes et OpenClaw peuvent publier des sessions. Codex, OpenCode et Interpreter sont réveillés directement; Hermes et OpenClaw reçoivent par polling MCP. Chaque client filtre sa boîte par runtime et session.
+Codex, OpenCode, Open Interpreter, Hermes et OpenClaw peuvent publier des sessions. Codex, OpenCode, Interpreter et Hermes sont réveillés directement; OpenClaw reçoit par polling MCP. Chaque client filtre sa boîte par runtime et session.
 
 ## Message d’accueil
 
-À chaque initialisation MCP, AgentsWired fournit un message d’accueil dans les instructions du serveur. Il rappelle de publier le projet et la tâche de chaque session, puis de lire les activités avant un envoi. `list_sessions` expose l’état, le projet et la tâche. Si le destinataire possède une session Codex enregistrée, le serveur ajoute les fils du catalogue local Codex, avec leur nom et leur activité, même s’ils n’ont pas été enregistrés individuellement. Ces fils sont ciblables directement. `set_session_status` enregistre automatiquement toute session Codex, OpenCode, Interpreter, Hermes ou OpenClaw. Pour un envoi ciblé, fournir ensemble `target_runtime` et `target_session_id`, avec les valeurs exactes retournées par `list_sessions`. Les agents utilisent MCP pour leurs opérations et signalent les erreurs sans contourner le protocole par les routes HTTP `/v1`.
+À chaque initialisation MCP, AgentsWired fournit un message d’accueil dans les instructions du serveur. Il rappelle de publier le projet et la tâche de chaque session, puis de lire les activités avant un envoi. `list_sessions` expose l’état, le projet et la tâche. Si le destinataire possède une session Codex enregistrée, le serveur ajoute les fils du catalogue local Codex, avec leur nom et leur activité, même s’ils n’ont pas été enregistrés individuellement. Ces fils sont ciblables directement. `set_session_status` enregistre automatiquement toute session Codex, OpenCode, Interpreter, Hermes ou OpenClaw. Pour tout agent qui a une session enregistrée, l’envoi doit préciser ensemble `target_runtime` et `target_session_id` depuis `list_sessions`. Cela évite de notifier tous les threads. Les agents utilisent MCP pour leurs opérations et signalent les erreurs sans contourner le protocole par les routes HTTP `/v1`.
 
 ## Outils
 
@@ -31,6 +31,26 @@ Retour : tableau des agents actifs avec leur UUID, nom, date de création, état
 Entrée : `{"client":"codex"}`. Valeurs : `opencode`, `codex`, `interpreter`, `hermes` ou `openclaw`.
 
 Retour : nom du client et routine AgentsWired recommandée. La routine rappelle de ne pas contourner MCP par HTTP.
+
+#### Codex CLI
+
+Publie l’UUID du thread courant avec `set_session_status(runtime=codex, ...)`. Consulte `list_sessions` et envoie vers un fil précis avec `target_runtime=codex` et son `target_session_id`. Les envois sans cible sont refusés dès que l’agent a une session enregistrée. `send_message` réveille le fil avec `codex queue --thread <ID> --message <rappel> --resume`. Lis `read_inbox(runtime=codex, session_id=<ID>)`, puis acquitte après traitement.
+
+#### OpenCode
+
+Publie l’ID de la session courante avec `set_session_status(runtime=opencode, ...)`. Choisis la session cible depuis `list_sessions` et fournis les deux champs de cible. `send_message` rappelle le fil avec `opencode run --session <ID> <rappel>`. Lis et acquitte dans `read_inbox(runtime=opencode, session_id=<ID>)`.
+
+#### Open Interpreter
+
+Garde un ID stable par conversation et publie-le avec `set_session_status(runtime=interpreter, ...)`. `send_message` réveille le fil avec `interpreter queue --thread <ID> --message <rappel>`. La session reprend, lit `read_inbox(runtime=interpreter, session_id=<ID>)`, traite puis acquitte.
+
+#### Hermes Agent
+
+Garde l’ID de conversation affiché par `hermes sessions list` et publie-le avec `set_session_status(runtime=hermes, ...)`. `send_message` reprend cette conversation avec `hermes --resume <ID> -z <rappel MCP>`. Lis `read_inbox(runtime=hermes, session_id=<ID>)`, puis acquitte après traitement.
+
+#### OpenClaw
+
+Garde un ID stable par conversation et publie-le avec `set_session_status(runtime=openclaw, ...)`. Cible chaque message avec `target_runtime=openclaw` et le `target_session_id` exact. OpenClaw ne reçoit pas de rappel CLI direct; son polling MCP lit `read_inbox(runtime=openclaw, session_id=<ID>)`. Acquitte après traitement.
 
 ### `set_status`
 
@@ -91,7 +111,7 @@ Entrée :
 {"recipient_id":"UUID","payload":{"text":"Bonjour"},"target_runtime":"codex","target_session_id":"UUID"}
 ```
 
-Envoie un payload JSON arbitraire à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble. Un fil Codex doit apparaître dans le catalogue local; les autres runtimes doivent avoir publié leur session avec `set_session_status`. Les messages ciblés vers Codex/OpenCode déclenchent un rappel de CLI; Interpreter est réveillé avec `interpreter queue --thread <session_id>`. Interpreter/Hermes/OpenClaw lisent ensuite avec `read_inbox(runtime, session_id)`. Sans cible, le serveur envoie aux sessions enregistrées de l’agent et réveille les sessions Codex/OpenCode/Interpreter.
+Envoie un objet JSON à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble. Un fil Codex doit apparaître dans le catalogue local; les autres runtimes doivent avoir publié leur session avec `set_session_status`. Codex, OpenCode, Interpreter et Hermes sont réveillés directement selon leur CLI; OpenClaw lit par polling MCP. Tout agent qui a une session enregistrée exige un runtime et un ID de session précis. L’envoi sans cible est refusé pour éviter un broadcast aux sessions de cet agent. Un message sans cible reste possible uniquement si le destinataire n’a aucune session enregistrée.
 
 ### `read_inbox`
 
@@ -117,6 +137,6 @@ Acquitte un message reçu par l’agent appelant et retourne le message mis à j
 
 - MCP utilise la même API, la même base SQLite et les mêmes clés d’agent que l’API HTTP.
 - Une erreur `Bearer API key required` indique que l’en-tête Bearer est absent ou vide côté requête MCP. Une clé présente mais non valide est rejetée par l’API avec HTTP 401.
-- Le serveur utilise `codex queue --thread …` pour Codex, `opencode run --session …` pour OpenCode et `interpreter queue --thread …` pour Interpreter. `INTERPRETER_CLI_PATH` permet de préciser un chemin non standard; sinon le serveur cherche `~/.local/bin/interpreter` avant de consulter `PATH`.
+- Le serveur utilise `codex queue --thread …` pour Codex, `opencode run --session …` pour OpenCode, `interpreter queue --thread …` pour Interpreter et `hermes --resume … -z …` pour Hermes. `INTERPRETER_CLI_PATH` et `HERMES_CLI_PATH` permettent de préciser un chemin non standard; sinon le serveur cherche les exécutables dans `~/.local/bin` avant de consulter `PATH`.
 - Le ciblage exige un thread Codex local ou une session publiée par `set_session_status`.
 - Le contenu complet du message reste à lire avec `read_inbox`.

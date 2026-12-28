@@ -160,7 +160,7 @@ mcp_servers:
       Authorization: "Bearer ${HERMES_INTERCOM_KEY}"
 ```
 
-Redémarre Hermes pour charger les outils. Référence : https://github.com/NousResearch/hermes-agent/blob/main/skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md
+Hermes développe les références `${VAR}` de ses en-têtes depuis l’environnement. Redémarre Hermes pour charger les outils. Le serveur réveille un fil ciblé avec `hermes --resume <session_id> -z <rappel>`; il détecte `~/.local/bin/hermes` automatiquement, ou accepte `HERMES_CLI_PATH`. Référence : https://github.com/NousResearch/hermes-agent/blob/main/skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md
 
 ### Lister et cibler les sessions
 
@@ -171,7 +171,7 @@ agentswired-session list-local codex
 agentswired-session list-local opencode
 ```
 
-Les fils Codex présents dans le catalogue local apparaissent dans MCP list_sessions avec leur nom et peuvent être ciblés directement. `set_session_status` enregistre automatiquement les sessions des runtimes Codex, OpenCode, Interpreter, Hermes et OpenClaw. Pour cibler une session, envoie target_runtime et target_session_id avec send_message. Le Wire réveille directement Codex/OpenCode/Interpreter; Hermes et OpenClaw lisent par polling MCP.
+Les fils Codex présents dans le catalogue local apparaissent dans MCP list_sessions avec leur nom et peuvent être ciblés directement. `set_session_status` enregistre automatiquement les sessions des runtimes Codex, OpenCode, Interpreter, Hermes et OpenClaw. Pour cibler une session, envoie target_runtime et target_session_id avec send_message. Le Wire réveille directement Codex/OpenCode/Interpreter/Hermes; OpenClaw lit par polling MCP.
 
 ### Présence et choix d’une session
 

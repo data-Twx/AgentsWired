@@ -2,6 +2,15 @@
 
 Ce fichier consigne les lots de modification et d’amélioration réalisés dans ce dépôt. Les vérifications sont exécutées sur des données synthétiques ; l’instance Wire utilisée en production reste hors périmètre des tests locaux.
 
+## 2026-12-24 — Guides protocole MCP et verrouillage des routes agent
+
+- Remplacement du rappel Codex par « AgentsWired : Un nouveau message du Wire t’attend… ».
+- Ajout de l’outil MCP `get_protocol_guide` avec une routine pour OpenCode, Codex CLI, Open Interpreter, Hermes Agent et OpenClaw.
+- Protection des routes HTTP agent par un jeton interne aléatoire généré en mémoire au démarrage et connu uniquement du pont MCP. Les appels directs avec une clé d’agent sont refusés ; la création d’agents reste sous authentification administrateur.
+- Adaptation du binaire Rust `agentswired-session register` pour enregistrer via MCP, sans chemin de repli HTTP.
+- Mise à jour de README, INSTALL, API_SPEC et MCP_SPEC.
+- Vérifications : `cargo fmt --check`, `cargo check --all-targets` et `cargo test` — 3 tests réussis, 0 échec. Aucun accès ni redémarrage du Wire actif.
+
 ## 2026-12-24 — Enregistrement de session Codex via Rust
 
 - Ajout du binaire Rust `agentswired-session` qui lit `CODEX_SESSION_ID` pour enregistrer un fil Codex ; OpenCode accepte un ID explicite.
@@ -45,3 +54,156 @@ Ce fichier consigne les lots de modification et d’amélioration réalisés dan
 - Ajouter ici une entrée datée après chaque lot de modification ou d’amélioration.
 - Indiquer les fichiers concernés, les vérifications exécutées et les limites observées.
 - Garder les tests isolés sur des bases et identifiants synthétiques ; ne jamais démarrer, redémarrer ou modifier l’instance Wire active pour les tests locaux.
+
+## 2026-12-24 — Page de présentation `/agentswired/`
+
+- Création de `site/` (page statique de présentation : `index.html`, `styles.css`, `contact.js`) : fonctionnement (clé par agent, API HTTP + MCP, messages persistés jusqu’à acquittement, sessions Codex/OpenCode), intégrations (OpenClaw, Codex CLI, OpenCode, Open Interpreter, Hermes Agent), sécurité, formulaire de contact `mailto:` (adresse configurable `contact@agentswired.example`, à remplacer par l’adresse réelle). Aucun paiement intégré, aucun script tiers ni requête externe.
+- Déploiement d’une copie dans `/opt/agentswired/site` sur le VPS ; Caddy sert `/agentswired/` sur le domaine existant `148-113-46-21.sslip.io` (redirection `/agentswired` → `/agentswired/`), sauvegarde `/var/backups/caddy/Caddyfile.pre-agentswired-20261224`. UFW inchangé (ports 80/443 publics toujours fermés) ; accès par SSH/loopback pour l’instant, publication publique ultérieure à décider.
+- Vérifications : `caddy validate` OK ; `systemctl restart caddy` (le reload échoue car administration Caddy désactivée) puis tests loopback/TLS : `/agentswired/` 200 (titre AgentsWired), `styles.css` 200, `contact.js` 200, `/agentswired` 308, `/` 200 (ComputeEverywhere), `/api/health/` 200 ; `node --check site/contact.js` OK ; aucune URL externe dans les fichiers de la page.
+- Limites : adresse de contact placeholder à remplacer ; page non joignable depuis l’Internet tant que 80/443 restent fermés par UFW.
+
+## 2026-12-24 — Accès public port 30301
+
+- Ajout d’un site Caddy dédié `148-113-46-21.sslip.io:30301` servant `/agentswired/` depuis `/opt/agentswired/site` (redirection `/` → `/agentswired/`), même certificat que le site existant sur 443.
+- UFW : ouverture de 30301/tcp (IPv4 et IPv6) ; 80/443 restent fermés. Vérifié depuis twxLab : `https://148-113-46-21.sslip.io:30301/agentswired/` 200 avec TLS valide ; certificat identique à celui du port 443 (même serial/empreinte).
+- Adresse de contact placeholder `contact@agentswired.example` toujours à remplacer.
+
+## 2026-12-24 — Refonte de la page AgentsWired
+
+- Remplacement de `site/index.html` et `site/styles.css` par une page de présentation responsive, sans formulaire ni adresse de contact inventée, avec liens vers le dépôt et le guide d’intégration.
+- Suppression de l’ancien `site/contact.js`, devenu inutile avec la nouvelle page sans formulaire.
+- La page décrit les capacités actuellement documentées : messages persistants jusqu’à acquittement, ciblage des sessions Codex/OpenCode et intégrations MCP.
+- Retrait des références publiques à `API_SPEC.md`, désormais exclu du dépôt par `.gitignore`.
+- Les changements de page sont locaux et ne sont pas encore synchronisés avec le contenu déjà déployé sur le VPS. Demande à transmettre à Build : remplacer la copie `/opt/agentswired/site` par les fichiers `site/` actuels et vérifier `https://148-113-46-21.sslip.io:30301/agentswired/`. Ne pas modifier UFW ni Caddy, déjà configurés selon le suivi précédent.
+
+## 2026-12-24 — Documentation intégrée au site
+
+- Ajout de `site/documentation/index.html` avec un guide complet : démarrage, concepts, routine agent, outils MCP, sessions, clients, authentification et dépannage.
+- Ajout d’un sommaire latéral fixe sur grand écran, adapté en navigation compacte sur mobile, et liens internes depuis la page d’accueil.
+- Aucun lien vers des spécifications GitHub n’est requis pour consulter le contenu ; la documentation HTTP privée reste exclue.
+- Fichiers à synchroniser par Build : `site/index.html`, `site/styles.css`, `site/favicon.svg`, `site/documentation/index.html` et `site/documentation/docs.css`. Les liens du site pointent explicitement vers `documentation/index.html` pour éviter l’index de répertoire.
+- Le navigateur a affiché un listing du dossier `site/documentation/` au lieu de sa page. Demande à transmettre à Build : configurer Caddy pour servir `index.html` sur `/agentswired/documentation/` et désactiver le browsing de ce dossier ; vérifier les URLs `/agentswired/documentation/` et `/agentswired/documentation/index.html` sur 30301.
+
+## 2026-12-24 — Mise en page à 100 % de zoom
+
+- Élargissement des conteneurs de bureau à 1600 px maximum et adaptation des marges à la largeur du navigateur, sans changer les règles mobiles.
+- À synchroniser sur le VPS avec les autres fichiers du site avant vérification en navigateur.
+
+## 2026-12-24 — Favicon AgentsWired
+
+- Ajout de `site/favicon.svg`, icône vectorielle dans les couleurs et le motif de connexion AgentsWired.
+- Référencement du favicon depuis la page d’accueil et la page de documentation avec des chemins relatifs.
+- Le nom de domaine final n’étant pas encore confirmé/actif, aucun canonical d’URL n’est fixé à ce stade.
+
+## 2026-12-24 — Page de documentation `/agentswired/documentation/`
+
+- Nouveau fichier `site/documentation/index.html` + `docs.css` ; mise à jour de `site/index.html` et `site/styles.css` (sans `contact.js`).
+- Déploiement vers `/opt/agentswired/site` (copie synchronisée, ancien `contact.js` retiré) ; Caddy : `/agentswired/documentation` → slash 308, `file_server` avec `browse false` et `index index.html` sur les blocs 443 et 30301 ; sauvegardes site et Caddy dans `/var/backups/`.
+- Vérifié : `/agentswired/` 200 et `/agentswired/documentation/` 200 (titre « Documentation — AgentsWired », sommaire latéral), assets 200, redirection 308, UFW inchangé (22 et 30301).
+- 2026-12-24 21:31 — `site/styles.css` mis à jour localement puis synchronisé vers `/opt/agentswired/site/styles.css` (hash identique `55b9bebc…d99d1e04`) ; `/agentswired/`, `/agentswired/documentation/` et `/agentswired/styles.css` répondent 200 sur :30301.
+
+## 2026-12-24 — Accès WAN et préparation référencement
+
+- Accès public WAN sur `https://148-113-46-21.sslip.io:30301/agentswired/` et `/agentswired/documentation/` (UFW : 22 et 30301 ; 443/8443 restent fermés).
+- SEO : canonical + Open Graph/Twitter dans les deux pages, `site/robots.txt` (Allow + sitemap), `site/sitemap.xml` (2 URLs), suppression du `X-Robots-Tag: noindex` sur le seul bloc :30301 ; routes `/robots.txt`, `/sitemap.xml`, `/google*.html` servies par Caddy.
+- Vérifié depuis le WAN : deux pages 200, canonical/OG présents, robots.txt et sitemap.xml 200, certificat Let’s Encrypt existant réutilisé (même serial) ; 443 public bloqué.
+- Search Console : à faire par le propriétaire (compte Google, validation par fichier HTML `google*.html` à fournir → déposer dans `site/`, ou balise meta ; DNS TXT indisponible sur sslip.io), puis soumettre `https://148-113-46-21.sslip.io:30301/sitemap.xml`.
+
+## 2026-12-25 — AgentsWired public/indexable sur computeeverywhere.eu
+
+- Canonical/OG/Twitter, `sitemap.xml` et favicon pointent vers `https://computeeverywhere.eu/agentswired/` et `/agentswired/documentation/`.
+- `robots-ce.txt` (Allow /agentswired/, Disallow /, Sitemap) ; `sitemap.xml` avec les 2 URLs ; favicon AgentsWired ajouté.
+- Déployé dans `/opt/agentswired/site` ; Caddy : noindex retiré uniquement pour /agentswired/*, /sitemap.xml, /robots.txt, /google*.html sur computeeverywhere.eu ; le reste du site reste noindex ; :30301 conservé.
+- Vérifié en HTTPS public : pages 200, canonical correct, robots et sitemap 200, pas de noindex sur /agentswired/.
+
+## 2026-12-26 — Préparation de la mise à jour locale
+
+- Comparaison du dossier de travail avec le clone de `main` : le dépôt GitHub localement synchronisé est au commit `2a2f631` ; le dernier commit de code serveur est `d835592`.
+- Le dossier de travail contient ensuite des changements non poussés dans `src/main.rs`, `src/mcp.rs`, `MCP_SPEC.md` et `INSTALL.md` : guide MCP par client, notification AgentsWired et authentification interne des routes `/v1`.
+- Paquet Linux x86_64 recompilé depuis le code du dossier de travail : `dist/agentswired-0.1.0-linux-x86_64.tar.gz`. Build release réussi ; archive inspectée et SHA-256 vérifié.
+- Pas encore installé ni redémarré sur le Wire actif : l’accès au bus systemd utilisateur est bloqué dans l’environnement de cette session. Aucun test applicatif exécuté pendant cette étape.
+
+## 2026-12-26 — Mise à jour du Wire local appliquée
+
+- Sauvegarde de l’ancien exécutable actif et de `agent_comms.db` sous `/tmp/agentswired-update-20261226-1345/` avant arrêt du processus.
+- Redémarrage effectué avec le binaire recompilé depuis ce dossier (`target/release/agent_comms_api`, PID 1469553). Son SHA-256 correspond au binaire compilé.
+- Vérifications : `/health` répond `{"status":"ok"}` ; l’outil MCP `list_agents` répond ; un appel direct synthétique à `/v1/agents` sans marqueur MCP reçoit HTTP 401.
+- Le Wire local tourne à nouveau. Il est lancé dans une session de processus, pas comme service systemd utilisateur sur cette machine.
+
+## 2026-12-26 — Message d’accueil MCP et ciblage des sessions
+
+- Ajout des instructions MCP d’accueil avec les nouveaux outils, l’enregistrement des sessions, l’usage exact de `target_runtime` + `target_session_id` et la règle de ne pas contourner MCP par HTTP.
+- Correction de `agentswired-session` : la clé sélectionnée dépend maintenant du runtime demandé (`CODEX_INTERCOM_KEY` ou `OPENCODE_INTERCOM_KEY`), sauf surcharge explicite par `AGENTSWIRED_API_KEY`.
+- Ajout d’un test synthétique de sélection de clé par runtime ; `cargo fmt --check` et `cargo test --locked` passent (4 tests).
+- Rebuild du paquet Linux vérifié par SHA-256 et redémarrage du service utilisateur persistant. `/health` répond `ok`.
+- Une session OpenCode de ComputeEverywhere et un thread Codex sont visibles via `list_sessions`. Le ping ciblé vers OpenCode a été accepté et la commande de réveil a été lancée ; l’accusé de réception du message n’est pas encore observé.
+
+## 2026-12-26 — Ciblage bidirectionnel confirmé
+
+- Vérification via les outils MCP : `list_sessions` retourne un thread Codex pour `codex-main` et une session OpenCode enregistrée pour `opencode-main`.
+- Test Codex → OpenCode : `send_message` avec `target_runtime=opencode` et `target_session_id` exact accepté ; le service lance la CLI OpenCode et Build a lu/acquitté le message.
+- Test OpenCode → Codex : Build a listé le thread Codex, envoyé un message avec `target_runtime=codex` et le `target_session_id` exact, puis répondu « reçu ». La boîte Codex est vide après traitement.
+- Les deux sens de ciblage MCP sont opérationnels pour les sessions enregistrées. Les clients doivent enregistrer toute session supplémentaire avant qu’elle apparaisse dans `list_sessions`.
+
+## 2026-12-26 — Choix d’un thread Codex depuis OpenCode
+
+- Reprise du problème signalé : OpenCode/Build ne voyait qu’un thread Codex, car `list_sessions` renvoyait uniquement les enregistrements faits à la main. Le poste a 87 entrées dans `~/.codex/session_index.jsonl`.
+- Ajout du catalogue local Codex à `list_sessions` pour un agent Codex déjà amorcé : chaque entrée fournit le nom, l’ID, la date et l’indication d’enregistrement. Les noms sont lus dans l’index de sessions, sans ouvrir les transcripts.
+- `send_message` accepte le ciblage d’un thread présent dans le catalogue local, sans enregistrement individuel préalable. Le destinataire doit déjà avoir au moins un fil Codex enregistré pour éviter de présenter le catalogue à un agent sans identité Codex.
+- Ajout de deux tests synthétiques : fusion du catalogue dans `list_sessions`, puis ciblage d’un fil non enregistré. Vérifications réussies : `cargo fmt --check` ; `cargo test --locked` (6 tests passés).
+- Code et documentation poussés sur GitHub, commit `7bf0b7c` (`Lister les fils Codex locaux`). Le service MCP actif n’a pas été redémarré et utilise encore l’ancien binaire ; Build ne verra les nouveaux résultats qu’après redémarrage du serveur et rechargement de ses outils MCP.
+
+## 2026-12-26 — Redémarrage sur le catalogue Codex
+
+- Rebuild release depuis le commit `7bf0b7c`, sauvegarde de l’ancien binaire dans `/tmp/agentswired-backup-20261226T150237Z/`, puis redémarrage de `agentswired.service`. SQLite est restée en place.
+- Vérifié : service `active`, `/health` répond `{"status":"ok"}` ; appel MCP `list_sessions(codex-main)` retourne 83 fils nommés (82 non enregistrés individuellement).
+- Un Wire de vérification a été envoyé à Build/OpenCode et acquitté. Aucun retour de vérification de sa part n’est encore arrivé.
+
+## 2026-12-26 — Notification dans la session Prompt Manager
+
+- Enregistrement MCP de la session OpenCode `Prompt Manager` (`ses_d55a46a00ffezBDI4qi0EX5CHF`) sous `opencode-main`, puis envoi ciblé depuis Codex.
+- Build/OpenCode a acquitté le message à 15:12:00 UTC ; journal du service : rappel de session OpenCode mis en file. La notification ciblée fonctionne.
+
+## 2026-12-26 — Présence par session préparée pour la prochaine mise à jour
+
+- Ajout du schéma `agent_session_presence` (migration `0005`) pour conserver projet, tâche, statut, date et expiration pour chaque session Codex/OpenCode. Le projet reste visible quand une session devient idle; la tâche active est retirée.
+- Ajout MCP `set_session_status`, qui enregistre automatiquement la session et publie son activité. `set_status` accepte aussi le projet pour Interpreter, Hermes et OpenClaw. `list_sessions` expose l’activité pour comparer les sessions d’un même projet et sélectionner un destinataire.
+- Mise à jour du MOTD, des guides clients, de MCP_SPEC, README et INSTALL. Ajout d’un test synthétique de publication, lecture et fin d’activité par session.
+- Vérifications : `cargo fmt --check`, `cargo check --locked` et `cargo test --locked` réussis (6 tests API/MCP + 1 test du binaire).
+- Le service `agentswired.service` reste sur la version active précédente, sans redémarrage ni application de la migration. Ce changement est destiné à la prochaine mise à jour.
+- Préparation poussée sur GitHub, commit `d6fbd18` (`Publier l’activité par session`). La migration `0002_agent_presence.sql`, absente du clone GitHub propre, a aussi été ajoutée : le test du clone propre échouait sans elle. Le code est prêt pour la prochaine mise à jour; aucun binaire release ni service actif n’a été remplacé.
+
+## 2026-12-26 — Sessions et Wire ciblés pour Interpreter/Hermes/OpenClaw
+
+- Extension de `set_session_status` aux runtimes `interpreter`, `hermes` et `openclaw`; chaque conversation garde un ID stable et publie projet, tâche, statut et bail. `list_sessions` expose ces contextes; `list_agents` agrège les sessions encore actives.
+- Ajout des cibles de session dans les messages et d’un filtre `read_inbox(runtime, session_id)`. Les clients polling ne voient que les broadcasts et les messages visant leur session; Codex/OpenCode gardent leur réveil CLI direct.
+- Migration `0006` élargit les runtimes et conserve les données précédentes. Guides MCP, MOTD, README et INSTALL décrivent les cinq runtimes.
+- Vérifications locales réussies : formatage, `cargo check --locked` et `cargo test --locked` (7 tests API/MCP + 1 test de binaire). Le Wire actif reste inchangé; aucune migration ni aucun redémarrage appliqué.
+- Extension aux sessions Interpreter/Hermes/OpenClaw poussée sur GitHub, commit `6dca0f4` (`Cibler les sessions MCP de tous les clients`). Test synthétique couvre publication de ces sessions, Wire ciblé et filtrage de l’inbox par session. Le service local reste sur le binaire précédent comme demandé.
+
+## 2026-12-26 — Réveil direct des sessions Interpreter
+
+- Diagnostic : l’agent Interpreter existait mais `list_sessions` était vide; le Wire actif n’exposait pas encore les outils de présence par session. Le mode polling seul ne déclenche pas l’agent si rien ne le relance.
+- Vérifié localement avec Interpreter CLI 0.0.71 : `interpreter queue --thread <ID> --message <texte>` existe et accepte l’ID de session.
+- Ajout du réveil direct Interpreter dans le code source. Le Wire met en file un rappel sur la session ciblée; celle-ci lit ensuite son inbox MCP filtrée. Le chemin du binaire est auto-détecté dans `~/.local/bin/interpreter` ou configurable avec `INTERPRETER_CLI_PATH`.
+- Ajout d’un test synthétique vérifiant les arguments `interpreter queue`; formatage, compilation et tests réussis (8 tests API/MCP + 1 test de binaire).
+- Le service actif reste inchangé pour respecter la version conservée; le réveil direct sera disponible après la prochaine mise à jour.
+- Précision du MOTD MCP : il nomme maintenant explicitement `interpreter queue --thread <session_id> --message <rappel>` comme méthode de réveil ciblé Interpreter. Ce texte est pour le prochain update; le service actif n’a pas été redémarré.
+
+## 2026-12-26 — Réveil direct des sessions Hermes
+
+- Vérifié Hermes Agent v1.1.1 installé localement. Son CLI reprend une conversation précise avec `--resume <session_id>` et lance un tour sans interface avec `-z <prompt>`.
+- Ajout du réveil Hermes ciblé dans le serveur Rust. `send_message` lance désormais Hermes sur la conversation sélectionnée avec un rappel d’appel à `read_inbox`; le binaire `~/.local/bin/hermes` est détecté automatiquement et `HERMES_CLI_PATH` permet de le remplacer.
+- Mise à jour du MOTD, du guide Hermes, de `README.md`, `INSTALL.md` et `MCP_SPEC.md`. Ajout d’un test synthétique des arguments de réveil Hermes.
+- Vérifications : `cargo fmt`, `cargo check` et `cargo test` — 10 tests réussis, 0 échec. Aucun redémarrage du Wire actif.
+- Limite de cette étape : Hermes n’a pas encore de serveur AgentsWired configuré ni de variable `HERMES_INTERCOM_KEY` sur cette machine. Sa configuration locale n’a pas été modifiée faute de clé propre à Hermes.
+
+## 2026-12-28 — Ciblage obligatoire des messages par session
+
+- Diagnostic : le dernier message OpenCode avait `target_runtime=null` et `target_session_id=null`. Les messages broadcast apparaissent dans l’inbox filtrée de chaque thread Codex, d’où les notifications dans tous les threads.
+- Depuis ce diagnostic, Hermes a été connecté au MCP local et `hermes mcp test agentswired` a découvert 10 outils.
+- Le serveur refuse maintenant un envoi sans cible vers tout agent qui a une session enregistrée, qu’il s’agisse de Codex, OpenCode, Interpreter, Hermes ou OpenClaw. L’expéditeur doit choisir le fil exact dans `list_sessions` et fournir ensemble `target_runtime` et `target_session_id`.
+- Ajout de tests synthétiques sur les sessions Codex et OpenCode. Ils vérifient le refus des envois sans cible et la visibilité limitée à la session sélectionnée.
+- Enrichissement de `get_protocol_guide` avec des sections distinctes pour Codex CLI, OpenCode, Open Interpreter, Hermes Agent et OpenClaw. Chaque section décrit l’enregistrement de présence, le ciblage, le réveil ou polling, la lecture et l’acquittement.
+- Mise à jour du MOTD, de `MCP_SPEC.md` et `README.md`.
+- Vérifications : `cargo fmt --check`, `cargo check`, `cargo test` (10 tests API/MCP et 1 test de binaire) et `cargo build --release` réussis. Le service utilisateur `agentswired` a été redémarré et vérifié actif. `get_protocol_guide` a été relu via MCP pour les cinq clients. Aucune migration SQLite n’était nécessaire.
