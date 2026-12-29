@@ -207,3 +207,9 @@ Ce fichier consigne les lots de modification et d’amélioration réalisés dan
 - Enrichissement de `get_protocol_guide` avec des sections distinctes pour Codex CLI, OpenCode, Open Interpreter, Hermes Agent et OpenClaw. Chaque section décrit l’enregistrement de présence, le ciblage, le réveil ou polling, la lecture et l’acquittement.
 - Mise à jour du MOTD, de `MCP_SPEC.md` et `README.md`.
 - Vérifications : `cargo fmt --check`, `cargo check`, `cargo test` (10 tests API/MCP et 1 test de binaire) et `cargo build --release` réussis. Le service utilisateur `agentswired` a été redémarré et vérifié actif. `get_protocol_guide` a été relu via MCP pour les cinq clients. Aucune migration SQLite n’était nécessaire.
+
+## 2026-12-29 — Version de départ v0.0.9
+
+- Alignement de la version Cargo sur `0.0.9` dans `Cargo.toml` et `Cargo.lock`.
+- Convention retenue : incrémenter la version à chaque amélioration intégrée.
+- La création du tag Git `v0.0.9` reste à faire depuis un clone Git fonctionnel.

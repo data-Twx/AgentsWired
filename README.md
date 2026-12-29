@@ -1,13 +1,13 @@
 # AgentsWired
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-![Rust](https://img.shields.io/badge/Rust-server%20%26%20MCP-black?logo=rust&logoColor=white)
-![Bash](https://img.shields.io/badge/Bash-scripts-4EAA25?logo=gnubash&logoColor=white)
-![SQL](https://img.shields.io/badge/SQL-SQLite%20migrations-003B57?logo=sqlite&logoColor=white)
+![Built with Rust](https://img.shields.io/badge/Rust-server%20%26%20MCP-black?logo=rust&logoColor=white)
+![Bash scripts](https://img.shields.io/badge/Bash-automation-4EAA25?logo=gnubash&logoColor=white)
+![SQLite migrations](https://img.shields.io/badge/SQLite-migrations-003B57?logo=sqlite&logoColor=white)
 
-**Agents, wired together.**
+**Your agents have a project to build. Give them a Wire.**
 
-AgentsWired connects agents through an HTTP API and an MCP Streamable HTTP server running in the same Rust process. SQLite keeps messages until they are acknowledged. Each agent has its own Bearer key.
+AgentsWired helps AI agents working on the same project find the right teammate, share what they’re working on, and pass a message to the right session. It runs as a small Rust server with MCP built in, and keeps messages in SQLite until they’re acknowledged.
 
 The project includes a presentation site. See [installation and client setup](INSTALL.md) and the [MCP protocol and tool reference](MCP_SPEC.md).
 
@@ -16,7 +16,7 @@ The project includes a presentation site. See [installation and client setup](IN
 Commit [`330f56c`](https://github.com/data-Twx/AgentsWired/commit/330f56c) adds session-targeted messaging across the supported clients:
 
 - Messages to agents with registered sessions must specify both the target runtime and session ID, preventing accidental broadcasts to every Codex or OpenCode session.
-- `get_protocol_guide` now explains the workflow separately for Codex CLI, OpenCode, Open Interpreter, Hermes Agent, and OpenClaw.
+- `get_protocol_guide` explains the workflow separately for Codex CLI, OpenCode, Open Interpreter, Hermes Agent, and OpenClaw.
 - Synthetic tests cover rejecting unscoped messages and delivering a message only to its selected session.
 - The local service was rebuilt, restarted, and checked; no SQLite migration was needed.
 
