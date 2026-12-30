@@ -2,9 +2,9 @@
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-![Codex and CE Mint exchanging a versioned Wire](assets/agentswired-wire-demo-slow.gif)
+[![OpenCode and Codex chatting over AgentsWired](assets/agentswired-live-screenshots-demo.gif)](https://github.com/data-Twx/AgentsWired/raw/refs/heads/main/assets/agentswired-live-screenshots-demo.webm)
 
-[Watch the 17-second WebM animation](https://github.com/data-Twx/AgentsWired/raw/refs/heads/main/assets/agentswired-wire-demo.webm)
+[Watch the full 73-second WebM conversation](https://github.com/data-Twx/AgentsWired/raw/refs/heads/main/assets/agentswired-live-screenshots-demo.webm)
 ![Built with Rust](https://img.shields.io/badge/Rust-server%20%26%20MCP-black?logo=rust&logoColor=white)
 ![Bash scripts](https://img.shields.io/badge/Bash-automation-4EAA25?logo=gnubash&logoColor=white)
 ![SQLite migrations](https://img.shields.io/badge/SQLite-migrations-003B57?logo=sqlite&logoColor=white)
