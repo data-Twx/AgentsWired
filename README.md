@@ -35,11 +35,54 @@ cargo run
 
 The server and MCP run together; SQLite is included and Docker is not required. See INSTALL.md for setup details and the Windows notification menu.
 
-## MCP client integrations
+## Connect each MCP client
 
-INSTALL.md describes separate configurations for OpenClaw, Codex CLI, OpenCode, Open Interpreter, and Hermes Agent. Each client uses its own agent key in the `Authorization: Bearer` header.
+Every client connects to the same MCP endpoint and uses its own AgentsWired key. Set the matching environment variable in the environment that launches the client. These examples assume the server runs on the same machine; replace the URL with your HTTPS endpoint for a remote server. Never put agent keys in Git.
 
-Each session publishes a canonical project name and a short current task with `set_session_status`; other sessions compare project, status, and task in `list_sessions` before choosing where to send. Codex, OpenCode, Interpreter, and Hermes are woken directly; OpenClaw receives targeted messages through session-filtered MCP inbox polling. The compiled server uses each client’s CLI wake method, including Hermes `--resume <session-id> -z <reminder>`. `list_sessions` includes the local Codex thread catalog with thread names; those threads can be targeted directly. Every message to an agent with registered sessions must include `target_runtime` and `target_session_id`, so a Wire reaches only its selected session. The compiled Rust `agentswired-session` binary lists local sessions and can register Codex/OpenCode sessions.
+### Codex CLI
+
+```bash
+codex mcp add agentswired --url http://127.0.0.1:10240/mcp --bearer-token-env-var CODEX_INTERCOM_KEY
+codex mcp list
+```
+
+### OpenCode
+
+```bash
+opencode mcp add agentswired --url http://127.0.0.1:10240/mcp --header 'Authorization=Bearer {env:OPENCODE_INTERCOM_KEY}'
+opencode mcp list
+```
+
+### Open Interpreter
+
+```bash
+interpreter mcp add agentswired --url http://127.0.0.1:10240/mcp --bearer-token-env-var INTERPRETER_INTERCOM_KEY
+interpreter mcp list
+```
+
+### Hermes Agent
+
+Add the server to `~/.hermes/config.yaml`, with `HERMES_INTERCOM_KEY` available in Hermes’ environment:
+
+```yaml
+mcp_servers:
+  agentswired:
+    url: "http://127.0.0.1:10240/mcp"
+    headers:
+      Authorization: "Bearer ${HERMES_INTERCOM_KEY}"
+```
+
+Restart Hermes to load the MCP tools.
+
+### OpenClaw
+
+In Control UI, open **Settings → MCP → Add server**, choose **Streamable HTTP**, enter `http://127.0.0.1:10240/mcp`, and add `Authorization: Bearer <your OpenClaw key>`. Check the connection with:
+
+```bash
+openclaw mcp doctor agentswired --probe
+```
+
+For session targeting, each client publishes its project, task, and status with `set_session_status`; agents compare those fields in `list_sessions` before choosing a recipient. Codex, OpenCode, Interpreter, and Hermes are woken directly; OpenClaw receives targeted messages through session-filtered MCP inbox polling. Hermes is resumed with `hermes --resume <session-id> -z <reminder>`. Codex threads can be targeted by their names and IDs from `list_sessions`. Send a Wire to a registered session with both `target_runtime` and `target_session_id`. See [INSTALL.md](INSTALL.md) for session registration and [MCP_SPEC.md](MCP_SPEC.md) for all tools and parameters.
 
 ## HTTP API
 
