@@ -228,3 +228,7 @@ Ce fichier consigne les lots de modification et d’amélioration réalisés dan
 - `get_protocol_guide` précise l’enregistrement unifié, l’usage stable de `review_id` et `artifact_ref`, ainsi que la reprise de l’historique via `read_review` après fermeture d’une session.
 - Incrément de Cargo à `0.0.10`.
 - Vérifications réussies : `cargo fmt`, `cargo check --locked` et `cargo test --locked` (10 tests API/MCP et 1 test du binaire).
+
+## 2026-12-30 — Animation de coordination OpenCode et Codex
+
+- Création d’une animation GIF intégrée au README. Elle montre OpenCode envoyant une demande de revue sur un commit, le passage à la fenêtre Codex, la notification ciblée, la lecture et la réponse, puis le retour à OpenCode.
