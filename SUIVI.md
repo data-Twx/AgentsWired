@@ -232,3 +232,8 @@ Ce fichier consigne les lots de modification et d’amélioration réalisés dan
 ## 2026-12-30 — Animation de coordination OpenCode et Codex
 
 - Création d’une animation GIF intégrée au README. Elle montre OpenCode envoyant une demande de revue sur un commit, le passage à la fenêtre Codex, la notification ciblée, la lecture et la réponse, puis le retour à OpenCode.
+
+## 2026-12-30 — Démo vidéo ralentie
+
+- Création d’une variante GIF ralentie à environ 16,5 secondes et d’une vidéo WebM d’environ 17 secondes, avec le passage de fenêtre OpenCode vers Codex et retour.
+- README mis à jour pour afficher le GIF lent et proposer le WebM en lien téléchargeable.
