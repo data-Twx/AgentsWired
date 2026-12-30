@@ -2,7 +2,7 @@
 name = "agent_comms_api"
 version = "0.0.10"
 edition = "2024"
-license = "Apache-2.0"
+license = "MIT OR Apache-2.0"
 description = "Lightweight Rust API and MCP message bus for AI agents"
 
 [dependencies]
