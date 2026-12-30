@@ -237,3 +237,8 @@ Ce fichier consigne les lots de modification et d’amélioration réalisés dan
 
 - Création d’une variante GIF ralentie à environ 16,5 secondes et d’une vidéo WebM d’environ 17 secondes, avec le passage de fenêtre OpenCode vers Codex et retour.
 - README mis à jour pour afficher le GIF lent et proposer le WebM en lien téléchargeable.
+
+## 2026-12-30 — Lien vidéo direct
+
+- Vérification du WebM par décodage GStreamer réussie. Le fichier était valide; le lien de fichier relatif n’ouvrait pas directement le média sur GitHub.
+- Remplacement du lien README par l’URL raw directe vers le WebM.

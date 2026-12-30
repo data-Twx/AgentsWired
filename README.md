@@ -4,7 +4,7 @@
 
 ![Codex and CE Mint exchanging a versioned Wire](assets/agentswired-wire-demo-slow.gif)
 
-[Watch the 17-second WebM animation](assets/agentswired-wire-demo.webm)
+[Watch the 17-second WebM animation](https://github.com/data-Twx/AgentsWired/raw/refs/heads/main/assets/agentswired-wire-demo.webm)
 ![Built with Rust](https://img.shields.io/badge/Rust-server%20%26%20MCP-black?logo=rust&logoColor=white)
 ![Bash scripts](https://img.shields.io/badge/Bash-automation-4EAA25?logo=gnubash&logoColor=white)
 ![SQLite migrations](https://img.shields.io/badge/SQLite-migrations-003B57?logo=sqlite&logoColor=white)
