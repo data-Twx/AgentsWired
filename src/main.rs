@@ -97,6 +97,8 @@ struct Message {
     payload: Value,
     target_runtime: Option<String>,
     target_session_id: Option<String>,
+    review_id: Option<Uuid>,
+    artifact_ref: Option<String>,
     created_at: DateTime<Utc>,
     acknowledged_at: Option<DateTime<Utc>>,
 }
@@ -119,6 +121,8 @@ struct SendMessage {
     payload: Value,
     target_runtime: Option<String>,
     target_session_id: Option<String>,
+    review_id: Option<Uuid>,
+    artifact_ref: Option<String>,
 }
 #[derive(Deserialize)]
 struct InboxQuery {
@@ -142,10 +146,6 @@ struct UpdateSessionStatus {
     project: Option<String>,
     current_task: Option<String>,
     lease_minutes: Option<i64>,
-}
-#[derive(Deserialize)]
-struct RegisterCodexSession {
-    thread_id: Uuid,
 }
 #[derive(Serialize, sqlx::FromRow)]
 struct AgentSession {
@@ -360,18 +360,6 @@ async fn update_session_status(
         "current_task":if status == "working" { current_task } else { None },
         "lease_minutes":if status == "working" { Some(lease_minutes) } else { None }
     })))
-}
-
-async fn register_codex_session(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<RegisterCodexSession>,
-) -> Result<Json<Value>, ApiError> {
-    let agent_id = authorize_agent(&state, &headers).await?;
-    register_session_for_agent(&state, agent_id, "codex", body.thread_id.to_string()).await?;
-    Ok(Json(
-        json!({"registered":true,"runtime":"codex","session_id":body.thread_id,"thread_id":body.thread_id}),
-    ))
 }
 
 async fn register_session_for_agent(
@@ -692,6 +680,16 @@ async fn send_message(
     Json(body): Json<SendMessage>,
 ) -> Result<(StatusCode, Json<Message>), ApiError> {
     let sender_id = authorize_agent(&state, &headers).await?;
+    if body.review_id.is_some() != body.artifact_ref.is_some()
+        || body
+            .artifact_ref
+            .as_ref()
+            .is_some_and(|reference| reference.trim().is_empty() || reference.len() > 500)
+    {
+        return Err(ApiError::BadRequest(
+            "review_id and a non-empty artifact_ref of at most 500 characters must be provided together",
+        ));
+    }
     let target = match (&body.target_runtime, &body.target_session_id) {
         (Some(runtime), Some(session_id))
             if matches!(
@@ -746,8 +744,8 @@ async fn send_message(
         .fetch_all(&state.db)
         .await?
     };
-    let message = sqlx::query_as::<_, Message>("INSERT INTO messages (id,sender_id,recipient_id,payload,target_runtime,target_session_id) SELECT ?1,?2,id,?4,?5,?6 FROM agents WHERE id=?3 AND active=TRUE RETURNING id,sender_id,recipient_id,payload,target_runtime,target_session_id,created_at,acknowledged_at")
-        .bind(Uuid::new_v4()).bind(sender_id).bind(body.recipient_id).bind(body.payload).bind(body.target_runtime.clone()).bind(body.target_session_id.clone()).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
+    let message = sqlx::query_as::<_, Message>("INSERT INTO messages (id,sender_id,recipient_id,payload,target_runtime,target_session_id,review_id,artifact_ref) SELECT ?1,?2,id,?4,?5,?6,?7,?8 FROM agents WHERE id=?3 AND active=TRUE RETURNING id,sender_id,recipient_id,payload,target_runtime,target_session_id,review_id,artifact_ref,created_at,acknowledged_at")
+        .bind(Uuid::new_v4()).bind(sender_id).bind(body.recipient_id).bind(body.payload).bind(body.target_runtime.clone()).bind(body.target_session_id.clone()).bind(body.review_id).bind(body.artifact_ref.clone()).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
     for (runtime, session_id) in sessions {
         match runtime.as_str() {
             "codex" => {
@@ -804,8 +802,19 @@ async fn inbox(
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let only_new = query.unacknowledged_only.unwrap_or(true);
-    let rows = sqlx::query_as::<_, Message>("SELECT id,sender_id,recipient_id,payload,target_runtime,target_session_id,created_at,acknowledged_at FROM messages WHERE recipient_id=?1 AND (?2=FALSE OR acknowledged_at IS NULL) AND (?3 IS NULL OR target_runtime IS NULL OR (target_runtime=?3 AND target_session_id=?4)) ORDER BY created_at,id LIMIT ?5")
+    let rows = sqlx::query_as::<_, Message>("SELECT id,sender_id,recipient_id,payload,target_runtime,target_session_id,review_id,artifact_ref,created_at,acknowledged_at FROM messages WHERE recipient_id=?1 AND (?2=FALSE OR acknowledged_at IS NULL) AND (?3 IS NULL OR target_runtime IS NULL OR (target_runtime=?3 AND target_session_id=?4)) ORDER BY created_at,id LIMIT ?5")
         .bind(agent_id).bind(only_new).bind(target.map(|(runtime, _)| runtime)).bind(target.map(|(_, session_id)| session_id)).bind(limit).fetch_all(&state.db).await?;
+    Ok(Json(rows))
+}
+
+async fn read_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(review_id): Path<Uuid>,
+) -> Result<Json<Vec<Message>>, ApiError> {
+    let agent_id = authorize_agent(&state, &headers).await?;
+    let rows = sqlx::query_as::<_, Message>("SELECT id,sender_id,recipient_id,payload,target_runtime,target_session_id,review_id,artifact_ref,created_at,acknowledged_at FROM messages WHERE review_id=?1 AND (sender_id=?2 OR recipient_id=?2) ORDER BY created_at,id LIMIT 200")
+        .bind(review_id).bind(agent_id).fetch_all(&state.db).await?;
     Ok(Json(rows))
 }
 
@@ -815,7 +824,7 @@ async fn acknowledge(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Message>, ApiError> {
     let agent_id = authorize_agent(&state, &headers).await?;
-    let row = sqlx::query_as::<_, Message>("UPDATE messages SET acknowledged_at=COALESCE(acknowledged_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1 AND recipient_id=?2 RETURNING id,sender_id,recipient_id,payload,target_runtime,target_session_id,created_at,acknowledged_at")
+    let row = sqlx::query_as::<_, Message>("UPDATE messages SET acknowledged_at=COALESCE(acknowledged_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1 AND recipient_id=?2 RETURNING id,sender_id,recipient_id,payload,target_runtime,target_session_id,review_id,artifact_ref,created_at,acknowledged_at")
         .bind(id).bind(agent_id).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
     Ok(Json(row))
 }
@@ -874,9 +883,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         )
         .route("/v1/agents/me/status", post(update_agent_status))
         .route("/v1/agents/me/sessions/status", post(update_session_status))
-        .route("/v1/agents/me/codex-session", post(register_codex_session))
         .route("/v1/agents/me/sessions", post(register_session))
         .route("/v1/messages", get(inbox).post(send_message))
+        .route("/v1/reviews/{id}/messages", get(read_review))
         .route("/v1/messages/{id}/ack", post(acknowledge))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(TraceLayer::new_for_http())
@@ -955,15 +964,18 @@ mod tests {
         let recipient = make_agent(&state, "synthetic-recipient").await;
         let thread_id = Uuid::new_v4();
 
-        let Json(registered) = register_codex_session(
+        let Json(registered) = register_session(
             State(state.clone()),
             bearer_header(&recipient.api_key),
-            Json(RegisterCodexSession { thread_id }),
+            Json(RegisterSession {
+                runtime: "codex".into(),
+                session_id: thread_id.to_string(),
+            }),
         )
         .await
         .expect("session registration should succeed");
         assert_eq!(registered["registered"], true);
-        assert_eq!(registered["thread_id"], thread_id.to_string());
+        assert_eq!(registered["session_id"], thread_id.to_string());
         let open_session = "ses_synthetic_opencode".to_string();
         let Json(_) = register_session(
             State(state.clone()),
@@ -998,6 +1010,8 @@ mod tests {
                 payload: json!({"text":"synthetic hello"}),
                 target_runtime: Some("opencode".into()),
                 target_session_id: Some(open_session),
+                review_id: None,
+                artifact_ref: None,
             }),
         )
         .await
@@ -1183,6 +1197,8 @@ mod tests {
                     payload: json!({"text":format!("message to {runtime}")}),
                     target_runtime: Some(runtime.into()),
                     target_session_id: Some(session_id.into()),
+                    review_id: None,
+                    artifact_ref: None,
                 }),
             )
             .await
@@ -1255,6 +1271,8 @@ mod tests {
                     payload: json!({"text":"synthetic unscoped message"}),
                     target_runtime: None,
                     target_session_id: None,
+                    review_id: None,
+                    artifact_ref: None,
                 }),
             )
             .await;
@@ -1268,6 +1286,8 @@ mod tests {
                     payload: json!({"text":"synthetic targeted message"}),
                     target_runtime: Some(runtime.into()),
                     target_session_id: Some(selected_session.clone()),
+                    review_id: None,
+                    artifact_ref: None,
                 }),
             )
             .await
@@ -1383,6 +1403,8 @@ mod tests {
                 payload: json!({"text":"synthetic targeted message"}),
                 target_runtime: Some("codex".into()),
                 target_session_id: Some(thread_id.to_string()),
+                review_id: None,
+                artifact_ref: None,
             }),
         )
         .await

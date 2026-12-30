@@ -213,3 +213,18 @@ Ce fichier consigne les lots de modification et d’amélioration réalisés dan
 - Alignement de la version Cargo sur `0.0.9` dans `Cargo.toml` et `Cargo.lock`.
 - Convention retenue : incrémenter la version à chaque amélioration intégrée.
 - La création du tag Git `v0.0.9` reste à faire depuis un clone Git fonctionnel.
+
+## 2026-12-29 — Historique des revues par version
+
+- Ajout des champs optionnels `review_id` et `artifact_ref` aux messages. Le premier regroupe les échanges de revue et le second conserve le commit SHA ou l’URL immuable examiné.
+- Ajout de `read_review(review_id)` pour relire les messages, même après acquittement et depuis une session ultérieure. L’accès est limité aux agents ayant participé au fil; la réponse est plafonnée aux 200 messages les plus anciens.
+- Ajout de la migration SQLite `0007_review_context.sql`, de la route interne correspondante et de la documentation MCP.
+- Vérifications : `cargo fmt` et `cargo check --locked` réussis. `cargo test --locked` passe avec 10 tests API/MCP et 1 test du binaire. Les tests existants ont été ajustés pour les nouveaux champs facultatifs.
+- Limite : AgentsWired archive le lien et l’identifiant de version fournis par les agents. Il ne valide pas lui-même que le feedback constitue une approbation.
+
+## 2026-12-30 — Enregistrement unifié et reprise des revues v0.0.10
+
+- Retrait de l’outil MCP `register_codex_session` et de son ancienne route HTTP. `register_session(runtime="codex", session_id=...)` couvre maintenant tous les clients.
+- `get_protocol_guide` précise l’enregistrement unifié, l’usage stable de `review_id` et `artifact_ref`, ainsi que la reprise de l’historique via `read_review` après fermeture d’une session.
+- Incrément de Cargo à `0.0.10`.
+- Vérifications réussies : `cargo fmt`, `cargo check --locked` et `cargo test --locked` (10 tests API/MCP et 1 test du binaire).

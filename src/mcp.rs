@@ -37,6 +37,8 @@ struct SendArgs {
     payload: BTreeMap<String, Value>,
     target_runtime: Option<String>,
     target_session_id: Option<String>,
+    review_id: Option<String>,
+    artifact_ref: Option<String>,
 }
 #[derive(Deserialize, JsonSchema)]
 struct ListSessionsArgs {
@@ -52,16 +54,17 @@ struct InboxArgs {
 struct AckArgs {
     message_id: String,
 }
+
+#[derive(Deserialize, JsonSchema)]
+struct ReadReviewArgs {
+    review_id: String,
+}
 #[derive(Deserialize, JsonSchema)]
 struct StatusArgs {
     status: String,
     project: Option<String>,
     current_task: Option<String>,
     lease_minutes: Option<i64>,
-}
-#[derive(Deserialize, JsonSchema)]
-struct CodexSessionArgs {
-    thread_id: String,
 }
 #[derive(Deserialize, JsonSchema)]
 struct RegisterSessionArgs {
@@ -232,6 +235,9 @@ impl Intercom {
                 ));
             }
         };
+        let guide = format!(
+            "{guide} Enregistre Codex et OpenCode avec register_session(runtime, session_id); set_session_status enregistre aussi la session automatiquement. Pour une revue de version, réutilise le même review_id et fournis artifact_ref comme SHA Git ou URL immuable dans chaque message. Une nouvelle session récupère l’historique, y compris les messages acquittés, avec read_review(review_id)."
+        );
         Self::result(json!({"client":client,"routine":guide}))
     }
 
@@ -333,27 +339,6 @@ impl Intercom {
         )
     }
     #[tool(
-        description = "Enregistre l'UUID du fil de cette session Codex pour recevoir un rappel quand un message Intercom arrive. À appeler une fois depuis la session Codex ciblée."
-    )]
-    async fn register_codex_session(
-        &self,
-        Extension(parts): Extension<Parts>,
-        Parameters(args): Parameters<CodexSessionArgs>,
-    ) -> Result<CallToolResult, McpError> {
-        let thread_id = args.thread_id.parse::<uuid::Uuid>().map_err(|_| {
-            McpError::invalid_params("thread_id must be a Codex session UUID", None)
-        })?;
-        Self::result(
-            self.request(
-                reqwest::Method::POST,
-                "/v1/agents/me/codex-session",
-                Some(json!({"thread_id":thread_id})),
-                Self::bearer(&parts)?,
-            )
-            .await?,
-        )
-    }
-    #[tool(
         description = "Enregistre une session locale pour les rappels ciblés. runtime vaut codex ou opencode ; session_id est l'UUID/ID exact de cette session."
     )]
     async fn register_session(
@@ -372,7 +357,7 @@ impl Intercom {
         )
     }
     #[tool(
-        description = "Envoie un message dont payload est un objet JSON (par exemple {\"text\":\"Bonjour\"}). Si le destinataire a au moins une session enregistrée, fournis target_runtime et target_session_id ensemble depuis list_sessions. Le serveur refuse un envoi sans cible à un agent avec des sessions, pour qu’un Wire privé ne soit pas diffusé à tous ses threads."
+        description = "Envoie un message dont payload est un objet JSON. Cible une session avec target_runtime et target_session_id. Pour un avis de revue qui doit rester lié à une version, fournis aussi review_id (UUID stable du fil de revue) et artifact_ref (commit SHA, tag immuable ou URL de la version examinée). Réutilise le même review_id pour les réponses et les reprises."
     )]
     async fn send_message(
         &self,
@@ -383,7 +368,7 @@ impl Intercom {
             self.request(
                 reqwest::Method::POST,
                 "/v1/messages",
-                Some(json!({"recipient_id":args.recipient_id,"payload":args.payload,"target_runtime":args.target_runtime,"target_session_id":args.target_session_id})),
+                Some(json!({"recipient_id":args.recipient_id,"payload":args.payload,"target_runtime":args.target_runtime,"target_session_id":args.target_session_id,"review_id":args.review_id,"artifact_ref":args.artifact_ref})),
                 Self::bearer(&parts)?,
             )
             .await?,
@@ -416,6 +401,27 @@ impl Intercom {
             self.request(
                 reqwest::Method::GET,
                 &format!("/v1/messages?limit={limit}{target_query}"),
+                None,
+                Self::bearer(&parts)?,
+            )
+            .await?,
+        )
+    }
+
+    #[tool(
+        description = "Relit l’historique complet d’un fil de revue, même si les messages ont été acquittés ou si la session initiale est fermée. Chaque message conserve son artifact_ref afin que le retour reste attaché à la version examinée. Les agents doivent avoir envoyé ou reçu au moins un message de ce fil."
+    )]
+    async fn read_review(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ReadReviewArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let review_id = uuid::Uuid::parse_str(&args.review_id)
+            .map_err(|_| McpError::invalid_params("review_id must be a UUID", None))?;
+        Self::result(
+            self.request(
+                reqwest::Method::GET,
+                &format!("/v1/reviews/{review_id}/messages"),
                 None,
                 Self::bearer(&parts)?,
             )

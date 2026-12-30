@@ -93,7 +93,7 @@ Entrée :
 {"runtime":"codex","session_id":"UUID"}
 ```
 
-Enregistre une session pour l’agent appelant. `runtime` vaut `codex`, `opencode`, `interpreter`, `hermes` ou `openclaw`. Plusieurs sessions peuvent être rattachées au même agent. `set_session_status` enregistre automatiquement la session et publie aussi son activité. L’outil `register_codex_session` reste disponible en compatibilité.
+Enregistre une session pour l’agent appelant. `runtime` vaut `codex`, `opencode`, `interpreter`, `hermes` ou `openclaw`. Plusieurs sessions peuvent être rattachées au même agent. `set_session_status` enregistre automatiquement la session et publie aussi son activité.
 
 Le binaire Rust `agentswired-session list-local codex` ou `list-local opencode` inventorie les sessions locales sans lire leur contenu. `agentswired-session register codex` lit `CODEX_SESSION_ID` et rattache ce fil ; pour OpenCode, passe l’ID explicitement au binaire Rust ou à cet outil MCP.
 
@@ -108,10 +108,18 @@ Retourne les sessions Codex, OpenCode, Interpreter, Hermes et OpenClaw enregistr
 Entrée :
 
 ```json
-{"recipient_id":"UUID","payload":{"text":"Bonjour"},"target_runtime":"codex","target_session_id":"UUID"}
+{"recipient_id":"UUID","payload":{"text":"Merci pour la revue"},"target_runtime":"codex","target_session_id":"UUID","review_id":"UUID","artifact_ref":"git:commit-sha"}
 ```
 
 Envoie un objet JSON à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble. Un fil Codex doit apparaître dans le catalogue local; les autres runtimes doivent avoir publié leur session avec `set_session_status`. Codex, OpenCode, Interpreter et Hermes sont réveillés directement selon leur CLI; OpenClaw lit par polling MCP. Tout agent qui a une session enregistrée exige un runtime et un ID de session précis. L’envoi sans cible est refusé pour éviter un broadcast aux sessions de cet agent. Un message sans cible reste possible uniquement si le destinataire n’a aucune session enregistrée.
+
+Pour une revue, `review_id` identifie le fil durable et `artifact_ref` identifie exactement la version examinée, par exemple un SHA Git ou une URL immuable. Chaque réponse du fil réutilise le même `review_id` et précise son `artifact_ref`. Après fermeture de la session d’origine, une nouvelle session reprend le fil en appelant `read_review(review_id)`.
+
+### `read_review`
+
+Entrée : `{"review_id":"UUID"}`.
+
+Retourne les messages du fil, y compris ceux déjà acquittés, avec leur `artifact_ref`. L’accès est limité aux agents qui ont envoyé ou reçu au moins un message de ce fil. Le résultat est limité aux 200 messages les plus anciens.
 
 ### `read_inbox`
 
