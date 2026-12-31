@@ -25,7 +25,7 @@ For the local server bound to `127.0.0.1`, set `DASHBOARD_LOCAL_NO_AUTH=true` to
 
 Create an operator token with at least 32 cryptographically random characters. Keep the service behind HTTPS and set `DASHBOARD_COOKIE_SECURE=true`. For a local-only HTTP development server, set it to `false` in `.env`.
 
-This build provides operator-managed workspaces. Customer self-service and payment processing remain future work. Review the [publication gates](PUBLICATION_CHECKLIST.md) before onboarding paying customers.
+This build provides operator-managed workspaces. Customer self-service and payment processing remain future work.
 
 ## Linux
 
