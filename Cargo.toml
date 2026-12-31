@@ -1,6 +1,6 @@
 [package]
 name = "agent_comms_api"
-version = "0.0.11"
+version = "0.0.12"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Lightweight Rust API and MCP message bus for AI agents"

@@ -65,6 +65,7 @@ enum ApiError {
     BadRequest(&'static str),
     NotFound,
     Conflict,
+    SessionConflict,
     Internal,
 }
 
@@ -82,6 +83,11 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 "conflict",
                 "Agent name already exists",
+            ),
+            Self::SessionConflict => (
+                StatusCode::CONFLICT,
+                "session_conflict",
+                "Session is already registered to another agent",
             ),
             Self::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -123,6 +129,44 @@ struct Message {
     created_at: DateTime<Utc>,
     acknowledged_at: Option<DateTime<Utc>>,
 }
+#[derive(Serialize)]
+struct InboxMessage {
+    id: Uuid,
+    sender_id: Uuid,
+    recipient_id: Uuid,
+    payload: Value,
+    target_runtime: Option<String>,
+    target_session_id: Option<String>,
+    review_id: Option<Uuid>,
+    artifact_ref: Option<String>,
+    created_at: DateTime<Utc>,
+    acknowledged_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch_project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch_task_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery_status: Option<String>,
+}
+impl From<Message> for InboxMessage {
+    fn from(message: Message) -> Self {
+        Self {
+            id: message.id,
+            sender_id: message.sender_id,
+            recipient_id: message.recipient_id,
+            payload: message.payload,
+            target_runtime: message.target_runtime,
+            target_session_id: message.target_session_id,
+            review_id: message.review_id,
+            artifact_ref: message.artifact_ref,
+            created_at: message.created_at,
+            acknowledged_at: message.acknowledged_at,
+            dispatch_project: None,
+            dispatch_task_hint: None,
+            delivery_status: None,
+        }
+    }
+}
 #[derive(FromRow)]
 struct AgentIdentity {
     id: Uuid,
@@ -144,6 +188,49 @@ struct SendMessage {
     target_session_id: Option<String>,
     review_id: Option<Uuid>,
     artifact_ref: Option<String>,
+}
+#[derive(Deserialize)]
+struct DispatchRequest {
+    project: String,
+    task_hint: Option<String>,
+    payload: Value,
+    review_id: Option<Uuid>,
+    artifact_ref: Option<String>,
+}
+#[derive(Serialize, FromRow)]
+struct ProjectDispatch {
+    id: Uuid,
+    sender_id: Uuid,
+    project: String,
+    task_hint: Option<String>,
+    payload: Value,
+    review_id: Option<Uuid>,
+    artifact_ref: Option<String>,
+    created_at: DateTime<Utc>,
+    recipient_id: Option<Uuid>,
+    target_runtime: Option<String>,
+    target_session_id: Option<String>,
+    lease_expires_at: Option<DateTime<Utc>>,
+    acknowledged_at: Option<DateTime<Utc>>,
+}
+impl ProjectDispatch {
+    fn into_inbox_message(self, delivery_status: &str) -> Result<InboxMessage, ApiError> {
+        Ok(InboxMessage {
+            id: self.id,
+            sender_id: self.sender_id,
+            recipient_id: self.recipient_id.ok_or(ApiError::Internal)?,
+            payload: self.payload,
+            target_runtime: self.target_runtime,
+            target_session_id: self.target_session_id,
+            review_id: self.review_id,
+            artifact_ref: self.artifact_ref,
+            created_at: self.created_at,
+            acknowledged_at: self.acknowledged_at,
+            dispatch_project: Some(self.project),
+            dispatch_task_hint: self.task_hint,
+            delivery_status: Some(delivery_status.to_string()),
+        })
+    }
 }
 #[derive(Deserialize)]
 struct InboxQuery {
@@ -1034,12 +1121,21 @@ async fn register_session_for_agent(
             "session_id must contain 1 to 200 visible characters",
         ));
     }
-    sqlx::query("INSERT INTO agent_sessions (agent_id,runtime,session_id,updated_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(agent_id,runtime,session_id) DO UPDATE SET updated_at=excluded.updated_at")
+    let result = sqlx::query("INSERT INTO agent_sessions (agent_id,runtime,session_id,updated_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(agent_id,runtime,session_id) DO UPDATE SET updated_at=excluded.updated_at")
         .bind(agent_id)
         .bind(runtime)
         .bind(session_id)
         .execute(&state.db)
-        .await?;
+        .await;
+    if let Err(error) = result {
+        if error
+            .as_database_error()
+            .is_some_and(|database_error| database_error.is_unique_violation())
+        {
+            return Err(ApiError::SessionConflict);
+        }
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -1716,11 +1812,121 @@ async fn send_message(
     Ok((StatusCode::CREATED, Json(message)))
 }
 
+async fn dispatch_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<DispatchRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let sender_id = authorize_agent(&state, &headers).await?;
+    let project = body.project.trim();
+    if project.is_empty() || project.chars().count() > 200 || project.chars().any(char::is_control)
+    {
+        return Err(ApiError::BadRequest(
+            "project must contain 1 to 200 visible characters",
+        ));
+    }
+    let task_hint = body
+        .task_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if task_hint
+        .is_some_and(|value| value.chars().count() > 200 || value.chars().any(char::is_control))
+    {
+        return Err(ApiError::BadRequest(
+            "task_hint must contain at most 200 visible characters",
+        ));
+    }
+    if body.review_id.is_some() != body.artifact_ref.is_some()
+        || body
+            .artifact_ref
+            .as_ref()
+            .is_some_and(|reference| reference.trim().is_empty() || reference.len() > 500)
+    {
+        return Err(ApiError::BadRequest(
+            "review_id and a non-empty artifact_ref of at most 500 characters must be provided together",
+        ));
+    }
+
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO dispatch_queue (id,sender_id,project,task_hint,payload,review_id,artifact_ref,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+        .bind(id)
+        .bind(sender_id)
+        .bind(project)
+        .bind(task_hint)
+        .bind(body.payload)
+        .bind(body.review_id)
+        .bind(body.artifact_ref)
+        .execute(&state.db)
+        .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({"dispatch_id":id,"status":"queued","project":project,"task_hint":task_hint})),
+    ))
+}
+
+async fn dispatch_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(dispatch_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let agent_id = authorize_agent(&state, &headers).await?;
+    let row = sqlx::query_as::<_, ProjectDispatch>("SELECT id,sender_id,project,task_hint,payload,review_id,artifact_ref,created_at,recipient_id,target_runtime,target_session_id,lease_expires_at,acknowledged_at FROM dispatch_queue WHERE id=?1 AND (sender_id=?2 OR recipient_id=?2)")
+        .bind(dispatch_id)
+        .bind(agent_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let status = if row.acknowledged_at.is_some() {
+        "acknowledged"
+    } else if row.recipient_id.is_none()
+        || row
+            .lease_expires_at
+            .is_some_and(|expires_at| expires_at <= Utc::now())
+    {
+        "queued"
+    } else {
+        "claimed"
+    };
+    let mut value = serde_json::to_value(row).map_err(|_| ApiError::Internal)?;
+    value["status"] = json!(status);
+    Ok(Json(value))
+}
+
+async fn claim_project_dispatches(
+    state: &AppState,
+    agent_id: Uuid,
+    runtime: &str,
+    session_id: &str,
+    limit: i64,
+) -> Result<Vec<ProjectDispatch>, ApiError> {
+    let presence = sqlx::query_as::<_, (String, Option<String>)>("SELECT project,current_task FROM agent_session_presence WHERE agent_id=?1 AND runtime=?2 AND session_id=?3 AND status='working' AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+        .bind(agent_id)
+        .bind(runtime)
+        .bind(session_id)
+        .fetch_optional(&state.db)
+        .await?;
+    let Some((project, current_task)) = presence else {
+        return Ok(Vec::new());
+    };
+
+    let rows = sqlx::query_as::<_, ProjectDispatch>("UPDATE dispatch_queue SET recipient_id=?1,target_runtime=?2,target_session_id=?3,lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+5 minutes') WHERE id IN (SELECT q.id FROM dispatch_queue q JOIN agents sender ON sender.id=q.sender_id AND sender.active=TRUE JOIN agents recipient ON recipient.id=?1 AND recipient.active=TRUE AND recipient.tenant_id=sender.tenant_id WHERE q.project=?4 AND q.acknowledged_at IS NULL AND (q.task_hint IS NULL OR q.task_hint=?5) AND (q.recipient_id IS NULL OR q.lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now') OR (q.recipient_id=?1 AND q.target_runtime=?2 AND q.target_session_id=?3)) ORDER BY q.created_at,q.id LIMIT ?6) AND acknowledged_at IS NULL RETURNING id,sender_id,project,task_hint,payload,review_id,artifact_ref,created_at,recipient_id,target_runtime,target_session_id,lease_expires_at,acknowledged_at")
+        .bind(agent_id)
+        .bind(runtime)
+        .bind(session_id)
+        .bind(project)
+        .bind(current_task)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?;
+    Ok(rows)
+}
+
 async fn inbox(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<InboxQuery>,
-) -> Result<Json<Vec<Message>>, ApiError> {
+) -> Result<Json<Vec<InboxMessage>>, ApiError> {
     let agent_id = authorize_agent(&state, &headers).await?;
     let target = match (&query.runtime, &query.session_id) {
         (Some(runtime), Some(session_id))
@@ -1742,7 +1948,17 @@ async fn inbox(
     let only_new = query.unacknowledged_only.unwrap_or(true);
     let rows = sqlx::query_as::<_, Message>("SELECT id,sender_id,recipient_id,payload,target_runtime,target_session_id,review_id,artifact_ref,created_at,acknowledged_at FROM messages WHERE recipient_id=?1 AND (?2=FALSE OR acknowledged_at IS NULL) AND (?3 IS NULL OR target_runtime IS NULL OR (target_runtime=?3 AND target_session_id=?4)) ORDER BY created_at,id LIMIT ?5")
         .bind(agent_id).bind(only_new).bind(target.map(|(runtime, _)| runtime)).bind(target.map(|(_, session_id)| session_id)).bind(limit).fetch_all(&state.db).await?;
-    Ok(Json(rows))
+    let mut items = rows.into_iter().map(InboxMessage::from).collect::<Vec<_>>();
+    if let Some((runtime, session_id)) = target {
+        for dispatch in
+            claim_project_dispatches(&state, agent_id, runtime, session_id, limit).await?
+        {
+            items.push(dispatch.into_inbox_message("claimed")?);
+        }
+    }
+    items.sort_by(|left, right| left.created_at.cmp(&right.created_at));
+    items.truncate(limit as usize);
+    Ok(Json(items))
 }
 
 async fn read_review(
@@ -1760,11 +1976,20 @@ async fn acknowledge(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> Result<Json<Message>, ApiError> {
+) -> Result<Json<InboxMessage>, ApiError> {
     let agent_id = authorize_agent(&state, &headers).await?;
-    let row = sqlx::query_as::<_, Message>("UPDATE messages SET acknowledged_at=COALESCE(acknowledged_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1 AND recipient_id=?2 RETURNING id,sender_id,recipient_id,payload,target_runtime,target_session_id,review_id,artifact_ref,created_at,acknowledged_at")
-        .bind(id).bind(agent_id).fetch_optional(&state.db).await?.ok_or(ApiError::NotFound)?;
-    Ok(Json(row))
+    if let Some(row) = sqlx::query_as::<_, Message>("UPDATE messages SET acknowledged_at=COALESCE(acknowledged_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE id=?1 AND recipient_id=?2 RETURNING id,sender_id,recipient_id,payload,target_runtime,target_session_id,review_id,artifact_ref,created_at,acknowledged_at")
+        .bind(id).bind(agent_id).fetch_optional(&state.db).await?
+    {
+        return Ok(Json(row.into()));
+    }
+    let dispatch = sqlx::query_as::<_, ProjectDispatch>("UPDATE dispatch_queue SET acknowledged_at=COALESCE(acknowledged_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')),lease_expires_at=NULL WHERE id=?1 AND recipient_id=?2 RETURNING id,sender_id,project,task_hint,payload,review_id,artifact_ref,created_at,recipient_id,target_runtime,target_session_id,lease_expires_at,acknowledged_at")
+        .bind(id)
+        .bind(agent_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(dispatch.into_inbox_message("acknowledged")?))
 }
 
 #[tokio::main]
@@ -1878,6 +2103,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .route("/v1/agents/me/sessions/status", post(update_session_status))
         .route("/v1/agents/me/sessions", post(register_session))
         .route("/v1/messages", get(inbox).post(send_message))
+        .route("/v1/dispatch", post(dispatch_message))
+        .route("/v1/dispatch/{id}", get(dispatch_status))
         .route("/v1/reviews/{id}/messages", get(read_review))
         .route("/v1/messages/{id}/ack", post(acknowledge))
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -1959,6 +2186,202 @@ mod tests {
         .await
         .expect("synthetic agent creation should succeed");
         created
+    }
+
+    #[tokio::test]
+    async fn synthetic_session_registration_is_idempotent_and_owner_exclusive() {
+        let state = test_state().await;
+        let owner = make_agent(&state, "synthetic-session-owner").await;
+        let other = make_agent(&state, "synthetic-session-other-agent").await;
+        let session_id = "synthetic-exclusive-session".to_string();
+
+        register_session_for_agent(&state, owner.agent.id, "codex", session_id.clone())
+            .await
+            .expect("the owning agent should register its session");
+        register_session_for_agent(&state, owner.agent.id, "codex", session_id.clone())
+            .await
+            .expect("registering the same session twice should be idempotent");
+
+        let conflict =
+            register_session_for_agent(&state, other.agent.id, "codex", session_id.clone()).await;
+        assert!(matches!(conflict, Err(ApiError::SessionConflict)));
+
+        let registered_owner: Uuid = sqlx::query_scalar(
+            "SELECT agent_id FROM agent_sessions WHERE runtime='codex' AND session_id=?1",
+        )
+        .bind(session_id)
+        .fetch_one(&state.db)
+        .await
+        .expect("session owner should remain in the database");
+        assert_eq!(registered_owner, owner.agent.id);
+        let presence_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_session_presence WHERE agent_id=?1")
+                .bind(owner.agent.id)
+                .fetch_one(&state.db)
+                .await
+                .expect("session presence query should succeed");
+        assert_eq!(presence_count, 0, "registration must not set a status");
+    }
+
+    #[tokio::test]
+    async fn synthetic_project_dispatch_waits_routes_and_acknowledges_without_loss() {
+        let state = test_state().await;
+        let sender = make_agent(&state, "synthetic-dispatch-sender").await;
+        let recipient = make_agent(&state, "synthetic-dispatch-recipient").await;
+        let (status, Json(queued)) = dispatch_message(
+            State(state.clone()),
+            bearer_header(&sender.api_key),
+            Json(DispatchRequest {
+                project: "aichat-fr".into(),
+                task_hint: Some("Revoir la file de dispatch".into()),
+                payload: json!({"text":"Wire conservé jusqu’à prise en charge"}),
+                review_id: None,
+                artifact_ref: None,
+            }),
+        )
+        .await
+        .expect("project dispatch should be queued");
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let stored_id: Uuid = serde_json::from_value(queued["dispatch_id"].clone())
+            .expect("dispatch ID should be a UUID");
+        let Json(initial_status) = dispatch_status(
+            State(state.clone()),
+            bearer_header(&sender.api_key),
+            Path(stored_id),
+        )
+        .await
+        .expect("sender should inspect a queued dispatch");
+        assert_eq!(initial_status["status"], "queued");
+
+        let Json(_) = update_session_status(
+            State(state.clone()),
+            bearer_header(&recipient.api_key),
+            Json(UpdateSessionStatus {
+                runtime: "opencode".into(),
+                session_id: "ses_wrong-project".into(),
+                status: "working".into(),
+                project: Some("ComputeEverywhere".into()),
+                current_task: Some("Autre tâche".into()),
+                lease_minutes: Some(30),
+            }),
+        )
+        .await
+        .expect("unrelated project session should publish its state");
+        let Json(wrong_inbox) = inbox(
+            State(state.clone()),
+            bearer_header(&recipient.api_key),
+            Query(InboxQuery {
+                limit: Some(50),
+                unacknowledged_only: Some(true),
+                runtime: Some("opencode".into()),
+                session_id: Some("ses_wrong-project".into()),
+            }),
+        )
+        .await
+        .expect("unrelated project inbox should remain readable");
+        assert!(wrong_inbox.is_empty());
+
+        let Json(_) = update_session_status(
+            State(state.clone()),
+            bearer_header(&recipient.api_key),
+            Json(UpdateSessionStatus {
+                runtime: "opencode".into(),
+                session_id: "ses_aichat-fr".into(),
+                status: "working".into(),
+                project: Some("aichat-fr".into()),
+                current_task: Some("Revoir la file de dispatch".into()),
+                lease_minutes: Some(30),
+            }),
+        )
+        .await
+        .expect("matching project session should publish its state");
+        let Json(routed_inbox) = inbox(
+            State(state.clone()),
+            bearer_header(&recipient.api_key),
+            Query(InboxQuery {
+                limit: Some(50),
+                unacknowledged_only: Some(true),
+                runtime: Some("opencode".into()),
+                session_id: Some("ses_aichat-fr".into()),
+            }),
+        )
+        .await
+        .expect("matching session should claim the queued Wire");
+        assert_eq!(routed_inbox.len(), 1);
+        assert_eq!(routed_inbox[0].id, stored_id);
+        assert_eq!(
+            routed_inbox[0].dispatch_project.as_deref(),
+            Some("aichat-fr")
+        );
+        assert_eq!(
+            routed_inbox[0].payload["text"],
+            "Wire conservé jusqu’à prise en charge"
+        );
+
+        sqlx::query(
+            "UPDATE dispatch_queue SET lease_expires_at='2000-01-01T00:00:00.000Z' WHERE id=?1",
+        )
+        .bind(stored_id)
+        .execute(&state.db)
+        .await
+        .expect("synthetic claim lease should expire");
+        let Json(_) = update_session_status(
+            State(state.clone()),
+            bearer_header(&recipient.api_key),
+            Json(UpdateSessionStatus {
+                runtime: "opencode".into(),
+                session_id: "ses_aichat-fr-retry".into(),
+                status: "working".into(),
+                project: Some("aichat-fr".into()),
+                current_task: Some("Revoir la file de dispatch".into()),
+                lease_minutes: Some(30),
+            }),
+        )
+        .await
+        .expect("second matching project session should publish its state");
+        let Json(retried_inbox) = inbox(
+            State(state.clone()),
+            bearer_header(&recipient.api_key),
+            Query(InboxQuery {
+                limit: Some(50),
+                unacknowledged_only: Some(true),
+                runtime: Some("opencode".into()),
+                session_id: Some("ses_aichat-fr-retry".into()),
+            }),
+        )
+        .await
+        .expect("expired dispatch should be reclaimed by another project session");
+        assert_eq!(retried_inbox.len(), 1);
+        assert_eq!(retried_inbox[0].id, stored_id);
+
+        let Json(claimed_status) = dispatch_status(
+            State(state.clone()),
+            bearer_header(&recipient.api_key),
+            Path(stored_id),
+        )
+        .await
+        .expect("recipient should inspect the claimed dispatch");
+        assert_eq!(claimed_status["status"], "claimed");
+        assert_eq!(claimed_status["target_session_id"], "ses_aichat-fr-retry");
+        let Json(acknowledged) = acknowledge(
+            State(state.clone()),
+            bearer_header(&recipient.api_key),
+            Path(stored_id),
+        )
+        .await
+        .expect("recipient should acknowledge the dispatch");
+        assert_eq!(
+            acknowledged.delivery_status.as_deref(),
+            Some("acknowledged")
+        );
+        let Json(final_status) = dispatch_status(
+            State(state),
+            bearer_header(&sender.api_key),
+            Path(stored_id),
+        )
+        .await
+        .expect("sender should confirm final delivery state");
+        assert_eq!(final_status["status"], "acknowledged");
     }
 
     #[tokio::test]

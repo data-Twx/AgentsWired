@@ -268,3 +268,18 @@ Le connecteur retrouve un agent actif par son nom exact, renouvelle sa clé tout
 ### Guide et accueil MCP
 
 Le message d'accueil MCP et `get_protocol_guide` présentent `agentswired-connect`, la conservation de l'identité, le remplacement initial de la clé et la limite à l'instance locale configurée sans authentification.
+
+## 2026-12-31 — Enregistrement explicite des sessions MCP
+
+- `read_inbox` et `acknowledge` ne revendiquent plus implicitement une session à partir de paramètres fournis à la lecture ou à l’acquittement. `read_inbox` conserve le filtrage par runtime et session.
+- L’enregistrement passe par `register_session` ou `set_session_status`. Une session déjà attribuée à un autre agent retourne `409 session_conflict` et n’est pas réattribuée.
+- Ajout d’un test synthétique d’enregistrement idempotent, d’exclusivité du propriétaire et d’absence de présence créée par l’enregistrement.
+- Vérifications : `cargo fmt --check`, `cargo check --locked` et tests ciblés réussis. La suite complète conserve un échec existant dans `claude_wakeup_is_isolated_from_shell_files_and_server_secrets`, sans rapport avec ce changement.
+
+## 2026-12-31 — File de dispatch par projet
+
+- Ajout de `dispatch_message` et `dispatch_status` au MCP. Les Wires sont persistés dans SQLite et restent en attente s’il n’y a pas de session `working` sur le projet demandé.
+- `read_inbox(runtime, session_id)` permet à une session active du projet de réclamer le Wire. Le bail est renouvelé sur lecture et expire après cinq minutes sans acquittement, ce qui permet une reprise par une autre session.
+- Les Wires dispatchés restent jusqu’à `acknowledge`. Un `task_hint` facultatif impose une égalité exacte avec la tâche publiée. Le dispatch retourne au plus une session à la fois et le statut reste consultable par expéditeur ou destinataire.
+- Ajout de la migration SQLite `0011_project_dispatch_queue.sql`, mise à jour de `MCP_SPEC.md`, du message d’accueil MCP et du README.
+- Vérification synthétique : un Wire reste queued sans session, une session d’un autre projet ne le reçoit pas, la session du projet le réclame, l’état passe à acknowledged.

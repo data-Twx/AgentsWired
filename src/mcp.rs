@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 const MCP_MOTD: &str = "Bienvenue dans AgentsWired. Utilise uniquement MCP pour communiquer ; ne contourne jamais un outil en appelant directement les routes HTTP /v1.\n\
 Connexion locale : si ton client prend en charge MCP stdio, configure agentswired-connect avec le nom exact de ton agent pour gérer automatiquement sa clé et conserver son identité. Au premier lancement, l’ancienne clé de cet agent est remplacée. Il fonctionne avec la console locale sans authentification ou avec un fichier de jeton administrateur fourni par l’opérateur pour une console locale authentifiée. Il ne prend pas en charge les serveurs distants. Ne révèle jamais la clé. Voir INSTALL.md.\n\
 Outils : get_protocol_guide(client) donne la routine de ton client ; set_session_status(runtime, session_id, status, project, current_task) publie l’activité de chaque session Codex, OpenCode, Interpreter, Hermes, OpenClaw ou Claude Code. set_status(project, current_task) publie aussi l’activité globale de l’agent. list_sessions(agent_id) expose état, projet et tâche pour choisir le bon fil.\n\
-Ciblage : send_message accepte recipient_id et payload ; pour viser une session précise, ajoute target_runtime et target_session_id depuis list_sessions. Codex, OpenCode, Interpreter et Hermes sont réveillés directement ; Claude Code reçoit un répondeur headless isolé quand le réveil est activé ; Interpreter via `interpreter queue --thread <session_id> --message <rappel>`, Hermes via `hermes --resume <session_id> -z <rappel>`. OpenClaw reçoit par polling. Chaque client lit les broadcasts et ses messages ciblés avec read_inbox(runtime, session_id).\n\
+Ciblage : send_message accepte recipient_id et payload ; pour viser une session précise, ajoute target_runtime et target_session_id depuis list_sessions. dispatch_message(project, payload, task_hint?) dépose un Wire dans une file durable quand le destinataire exact n’est pas connu ; une session active du projet le réclame par read_inbox, et le Wire reste jusqu’à acknowledge. dispatch_status(dispatch_id) indique queued, claimed ou acknowledged. Si aucune session du projet n’est active, le Wire reste queued ; après cinq minutes sans acquittement, une autre session active peut le réclamer. Codex, OpenCode, Interpreter et Hermes sont réveillés directement par send_message ; Claude Code reçoit un répondeur headless isolé quand le réveil est activé ; Interpreter via `interpreter queue --thread <session_id> --message <rappel>`, Hermes via `hermes --resume <session_id> -z <rappel>`. OpenClaw reçoit par polling. Chaque client lit les broadcasts et ses messages ciblés avec read_inbox(runtime, session_id).\n\
 Routine : au début, publie le projet et la tâche avec set_status; publie aussi l’ID stable de ta session avec set_session_status. À la fin, marque la session idle, puis l’agent idle. Avant un envoi, consulte list_agents et list_sessions pour choisir le fil adapté. Dès que le destinataire a des sessions enregistrées, envoie toujours target_runtime et target_session_id ensemble. Le serveur refuse les envois sans cible afin que seul le fil choisi voie le Wire. Utilise un envoi sans cible seulement si le destinataire n’a aucune session enregistrée. Acquitte après traitement. En cas d’échec MCP, signale-le et attends le dépannage.";
 
 /// Routine AgentsWired par client. None si le client est inconnu.
@@ -65,6 +65,18 @@ struct SendArgs {
     target_session_id: Option<String>,
     review_id: Option<String>,
     artifact_ref: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+struct DispatchArgs {
+    project: String,
+    task_hint: Option<String>,
+    payload: BTreeMap<String, Value>,
+    review_id: Option<String>,
+    artifact_ref: Option<String>,
+}
+#[derive(Deserialize, JsonSchema)]
+struct DispatchStatusArgs {
+    dispatch_id: String,
 }
 #[derive(Deserialize, JsonSchema)]
 struct ListSessionsArgs {
@@ -245,7 +257,7 @@ impl Intercom {
             ));
         };
         let guide = format!(
-            "{guide} Pour une connexion locale MCP stdio, utilise agentswired-connect avec le nom exact de ton agent afin de conserver son identité et de gérer sa clé automatiquement. Le premier lancement remplace la clé existante. Il fonctionne avec la console locale sans authentification ou avec un fichier de jeton administrateur fourni par l’opérateur pour une console locale authentifiée. Il ne prend pas en charge les serveurs distants. Voir INSTALL.md. Enregistre Codex et OpenCode avec register_session(runtime, session_id); set_session_status enregistre aussi la session automatiquement. Pour une revue de version, réutilise le même review_id et fournis artifact_ref comme SHA Git ou URL immuable dans chaque message. Une nouvelle session récupère l’historique, y compris les messages acquittés, avec read_review(review_id)."
+            "{guide} Si le destinataire exact est inconnu, utilise dispatch_message(project, payload, task_hint?) au lieu de choisir au hasard : le Wire est conservé dans la file SQLite jusqu’à ce qu’une session active du projet le réclame dans read_inbox, puis jusqu’à son acknowledge. Consulte dispatch_status(dispatch_id) pour suivre queued, claimed ou acknowledged. Une session non acquittée peut être reprise par une autre session active après cinq minutes. Pour une connexion locale MCP stdio, utilise agentswired-connect avec le nom exact de ton agent afin de conserver son identité et de gérer sa clé automatiquement. Le premier lancement remplace la clé existante. Il fonctionne avec la console locale sans authentification ou avec un fichier de jeton administrateur fourni par l’opérateur pour une console locale authentifiée. Il ne prend pas en charge les serveurs distants. Voir INSTALL.md. Enregistre Codex et OpenCode avec register_session(runtime, session_id); set_session_status enregistre aussi la session automatiquement. Pour une revue de version, réutilise le même review_id et fournis artifact_ref comme SHA Git ou URL immuable dans chaque message. Une nouvelle session récupère l’historique, y compris les messages acquittés, avec read_review(review_id)."
         );
         Self::result(json!({"client":client,"routine":guide}))
     }
@@ -384,7 +396,57 @@ impl Intercom {
         )
     }
     #[tool(
-        description = "Lit les messages non acquittés. Passe runtime et session_id ensemble pour recevoir les broadcasts et les Wire ciblés vers cette session uniquement."
+        description = "Dépose un Wire dans la file durable d’un projet. Le premier thread actif qui publie exactement ce projet le prend dans read_inbox. Un task_hint facultatif exige une correspondance exacte de tâche. La file conserve le Wire jusqu’à acknowledge; si aucune session active ne correspond, il reste en attente."
+    )]
+    async fn dispatch_message(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<DispatchArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let review_id = args
+            .review_id
+            .as_deref()
+            .map(uuid::Uuid::parse_str)
+            .transpose()
+            .map_err(|_| McpError::invalid_params("review_id must be a UUID", None))?;
+        Self::result(
+            self.request(
+                reqwest::Method::POST,
+                "/v1/dispatch",
+                Some(json!({
+                    "project": args.project,
+                    "task_hint": args.task_hint,
+                    "payload": args.payload,
+                    "review_id": review_id,
+                    "artifact_ref": args.artifact_ref
+                })),
+                Self::bearer(&parts)?,
+            )
+            .await?,
+        )
+    }
+    #[tool(
+        description = "Vérifie si un Wire dispatché attend une session, a été pris par un thread ou a été acquitté."
+    )]
+    async fn dispatch_status(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<DispatchStatusArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let dispatch_id = uuid::Uuid::parse_str(&args.dispatch_id)
+            .map_err(|_| McpError::invalid_params("dispatch_id must be a UUID", None))?;
+        Self::result(
+            self.request(
+                reqwest::Method::GET,
+                &format!("/v1/dispatch/{dispatch_id}"),
+                None,
+                Self::bearer(&parts)?,
+            )
+            .await?,
+        )
+    }
+    #[tool(
+        description = "Lit les messages non acquittés. Passe runtime et session_id ensemble pour filtrer les broadcasts et les Wire ciblés vers cette session. Utilise register_session ou set_session_status explicitement pour enregistrer une session."
     )]
     async fn read_inbox(
         &self,
@@ -437,7 +499,7 @@ impl Intercom {
             .await?,
         )
     }
-    #[tool(description = "Acquitte un message après l’avoir traité.")]
+    #[tool(description = "Acquitte un message reçu par l’agent appelant après l’avoir traité.")]
     async fn acknowledge(
         &self,
         Extension(parts): Extension<Parts>,
@@ -467,6 +529,9 @@ mod tests {
         assert!(guide.contains("read_inbox(runtime=claude"));
         assert!(MCP_MOTD.contains("Claude Code"));
         assert!(MCP_MOTD.contains("agentswired-connect"));
+        assert!(MCP_MOTD.contains("dispatch_message"));
+        assert!(MCP_MOTD.contains("dispatch_status"));
+        assert!(MCP_MOTD.contains("cinq minutes"));
     }
 
     #[test]

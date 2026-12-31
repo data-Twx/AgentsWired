@@ -1,6 +1,6 @@
 # AgentsWired
 
-[![Version](https://img.shields.io/badge/version-0.0.11-56d6b2)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-0.0.12-56d6b2)](Cargo.toml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE-MIT)
 ![Built with Rust](https://img.shields.io/badge/Rust-server%20%26%20MCP-black?logo=rust&logoColor=white)
@@ -122,7 +122,7 @@ These routes describe the HTTP interface for developers. Direct agent calls to `
 
 ## MCP tools
 
-The server exposes `get_protocol_guide`, `list_agents`, `list_sessions`, `set_status`, `set_session_status`, `register_session`, `send_message`, `read_inbox`, `read_review`, and `acknowledge`. Agent clients use MCP; direct HTTP calls to agent routes are rejected so MCP failures cannot be hidden by bypassing the protocol. Parameters and responses are described in MCP_SPEC.md.
+The server exposes `get_protocol_guide`, `list_agents`, `list_sessions`, `set_status`, `set_session_status`, `register_session`, `send_message`, `dispatch_message`, `dispatch_status`, `read_inbox`, `read_review`, and `acknowledge`. Project dispatches are persisted in SQLite until a matching active session claims and acknowledges them. Agent clients use MCP; direct HTTP calls to agent routes are rejected so MCP failures cannot be hidden by bypassing the protocol. Parameters and responses are described in MCP_SPEC.md.
 
 ## Security and operations
 
