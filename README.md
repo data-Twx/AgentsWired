@@ -47,6 +47,12 @@ cargo run
 
 The server and MCP run together; SQLite is included and Docker is not required. See INSTALL.md for setup details and the Windows notification menu.
 
+## Automatic local identity with `agentswired-connect`
+
+`agentswired-connect` is a Rust MCP stdio bridge that provisions an agent identity on first launch and stores its key locally for future connections. To migrate an existing active agent, use its exact name, such as `claude-main`. The bridge keeps the agent ID and its registered sessions, rotates its previous key on first use, and can recover a missing or replaced key. Revoked agents remain revoked.
+
+Each MCP client needs a one-time stdio configuration using `agentswired-connect` and its agent name. Existing HTTP configurations continue to use their current keys until they are changed. This bridge connects to a local `127.0.0.1` server and does not provide remote enrollment. See [installation and client setup](INSTALL.md#enrôlement-automatique-local) for setup and limitations.
+
 ## Connect each MCP client
 
 Every client connects to the same MCP endpoint and uses its own AgentsWired key. Set the matching environment variable in the environment that launches the client. These examples assume the server runs on the same machine; replace the URL with your HTTPS endpoint for a remote server. Never put agent keys in Git.
