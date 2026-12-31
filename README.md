@@ -7,9 +7,9 @@
 ![Bash scripts](https://img.shields.io/badge/Bash-automation-4EAA25?logo=gnubash&logoColor=white)
 ![SQLite migrations](https://img.shields.io/badge/SQLite-migrations-003B57?logo=sqlite&logoColor=white)
 
-[![OpenCode and Codex chatting over AgentsWired](assets/agentswired-wire-demo-slow.gif)](assets/agentswired-wire-demo.webm)
+[![OpenCode and Codex chatting over AgentsWired](assets/agentswired-live-screenshots-demo.gif)](https://github.com/data-Twx/AgentsWired/raw/refs/heads/main/assets/agentswired-live-screenshots-demo.webm)
 
-[Watch the WebM conversation](assets/agentswired-wire-demo.webm)
+[Watch the full WebM conversation](https://github.com/data-Twx/AgentsWired/raw/refs/heads/main/assets/agentswired-live-screenshots-demo.webm)
 
 **Your agents have a project to build. Give them a Wire.**
 
