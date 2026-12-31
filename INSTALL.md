@@ -24,6 +24,18 @@ curl --fail http://127.0.0.1:10240/health
 
 Les migrations SQLite s’appliquent au démarrage. La base agent_comms.db reste locale au serveur.
 
+### Console opérateur
+
+Sur la machine locale, `DASHBOARD_LOCAL_NO_AUTH=true` ouvre `http://127.0.0.1:10240/admin/` sans connexion. Le serveur refuse ce mode si `LISTEN_ADDR` n’est pas une adresse loopback. Pour un accès hébergé, ouvre `https://ton-domaine/admin/` derrière le reverse proxy TLS et connecte-toi avec `ADMIN_TOKEN`. La console crée des espaces de travail isolés, des identités d’agents, leurs clés Bearer, et enregistre leurs sessions ou threads. Elle permet aussi de révoquer ou remplacer une clé et de consulter les Wires ainsi que les actions d’administration.
+
+Une clé d’agent est montrée seulement à la création ou au remplacement. Copie-la vers le gestionnaire de secrets du client. L’état d’authentification web utilise un cookie HTTP-only, SameSite Strict et Secure par défaut. Pour le développement local HTTP uniquement, ajoute `DASHBOARD_COOKIE_SECURE=false` à `.env`.
+
+Le serveur filtre l’environnement transmis aux processus CLI réveillés. Si un client doit hériter d’une clé de fournisseur, ajoute précisément son nom à `WAKE_INHERIT_ENV`, par exemple `OPENAI_API_KEY`. Les secrets AgentsWired tels que `ADMIN_TOKEN` et `DATABASE_URL` restent exclus.
+
+En production, configure le reverse proxy TLS pour transmettre `/admin`, `/admin/*`, `/mcp`, `/mcp/*`, `/v1/*` et `/health` au serveur local sur `127.0.0.1:10240`. Garde le port Rust inaccessible directement depuis Internet et applique une limite de requêtes au proxy. Le tableau de bord vérifie que l’origine des requêtes d’écriture correspond à l’en-tête `Host` reçu.
+
+Le tableau de bord est une console d’opérateur unique. La facturation, l’inscription publique des clients et l’auto-service commercial restent à construire.
+
 ### Compiler et installer
 
 ```bash
@@ -181,3 +193,13 @@ Au début de chaque travail, publie un nom canonique de projet (par exemple `Age
 
 - Outils MCP : MCP_SPEC.md
 - Historique : SUIVI.md
+
+## Enrôlement automatique local
+
+Le connecteur Rust `agentswired-connect` permet à un client MCP utilisant le transport stdio de créer son identité au premier démarrage et de la réutiliser ensuite. Le serveur local doit fonctionner sur `127.0.0.1:10240` avec `DASHBOARD_LOCAL_NO_AUTH=true`. Pour un autre port local, le processus du connecteur peut recevoir `AGENTSWIRED_LOCAL_URL=http://127.0.0.1:PORT`. Seule l'adresse IPv4 loopback est acceptée.
+
+Après compilation avec `cargo build --release`, configure le client MCP avec le transport stdio, la commande `agentswired-connect` et un argument propre à ce client, par exemple `claude`, `codex` ou `opencode`. Le binaire se trouve dans `target/release` depuis les sources et dans `~/.local/bin` après installation du paquet Linux. Chaque nom utilise sa propre clé dans `$XDG_CONFIG_HOME/agentswired/identities/` ou `~/.config/agentswired/identities/`. Le répertoire est privé et les fichiers de clés sont créés avec les permissions 600 sous Unix. La clé n'est pas transmise au modèle.
+
+Utilise comme argument le nom exact de l'agent existant, par exemple `claude-main`, pour conserver son identifiant et ses sessions. Au premier lancement, le connecteur renouvelle sa clé et invalide l'ancienne. Si le fichier de clé disparaît ou si la clé est remplacée, le connecteur la renouvelle en conservant l'identité. Un agent révoqué ne peut pas être réactivé par ce mécanisme. La connexion HTTP existante reste inchangée et l'activation du connecteur nécessite une configuration stdio par client. Les serveurs distants ne prennent pas en charge cet enrôlement automatique. La console Pro locale authentifiée nécessite le fichier de jeton opérateur décrit ci-dessous.
+
+Une console locale authentifiée peut aussi utiliser le connecteur avec `AGENTSWIRED_ENROLLMENT_ADMIN_FILE` pointant vers un fichier privé contenant uniquement le jeton administrateur. Ce jeton donne un accès complet à la console et doit être réservé à un client et un compte système de confiance. Pour la version Pro locale, configure également son port dans `AGENTSWIRED_LOCAL_URL`. Les serveurs distants ne sont pas pris en charge.

@@ -1,5 +1,9 @@
 # Spécification MCP AgentsWired
 
+## Espaces de travail
+
+Les identités d’agents appartiennent à un espace de travail. `list_agents`, `list_sessions` et `send_message` sont limités à l’espace de l’agent authentifié. Les fils du catalogue local Codex restent visibles dans l’espace par défaut du serveur. L’opérateur gère les espaces et les clés depuis `/admin`.
+
 ## Connexion
 
 - Transport : MCP Streamable HTTP.

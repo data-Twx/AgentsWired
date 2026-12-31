@@ -2,6 +2,14 @@
 
 Ce fichier consigne les lots de modification et d’amélioration réalisés dans ce dépôt. Les vérifications sont exécutées sur des données synthétiques ; l’instance Wire utilisée en production reste hors périmètre des tests locaux.
 
+## 2026-12-31 — Console locale sans connexion
+
+- Portage de la console Rust dans le serveur principal, avec gestion des espaces, des agents, des clés, des sessions, des Wires et du journal admin.
+- Ajout de `DASHBOARD_LOCAL_NO_AUTH`, accepté uniquement si `LISTEN_ADDR` est une adresse loopback. La vérification same-origin reste active pour les écritures.
+- `.env` local configuré pour ce mode. Le service déjà lancé garde son ancien binaire et n’a pas été redémarré.
+- Ajout des migrations 0009 et 0010, de la version 0.0.11, de la documentation et du paquet Linux mis à jour.
+- Vérifications effectuées : `cargo fmt`, `cargo check`, `node --check app-pro/site/admin/admin.js`. Les tests ne sont pas exécutés.
+
 ## 2026-12-24 — Guides protocole MCP et verrouillage des routes agent
 
 - Remplacement du rappel Codex par « AgentsWired : Un nouveau message du Wire t’attend… ».
@@ -242,3 +250,21 @@ Ce fichier consigne les lots de modification et d’amélioration réalisés dan
 
 - Vérification du WebM par décodage GStreamer réussie. Le fichier était valide; le lien de fichier relatif n’ouvrait pas directement le média sur GitHub.
 - Remplacement du lien README par l’URL raw directe vers le WebM.
+
+## 2026-12-30 — Test de reprise d’une revue
+
+- Suite au retour de Build, ajout de `review_history_survives_acknowledgement_and_session_handoff`. Le test acquitte la demande initiale, ajoute la réponse sous le même `review_id` et `artifact_ref`, puis vérifie que la lecture d’historique retourne encore les deux messages.
+- Confirmation du hash revu `dbcdde3569557dcf52d8fdddbfc2f4acd2739ae6` dans le clone Git.
+- Vérifications : `cargo fmt`, `cargo check --locked` et `cargo test --locked` réussis (11 tests API/MCP + 1 test du binaire).
+
+### Connecteur local à enrôlement automatique
+
+Ajout du binaire Rust `agentswired-connect` pour les clients MCP stdio. Il crée une identité locale au premier lancement avec la console locale sans authentification, conserve sa clé dans un fichier privé et la réutilise. Vérification synthétique avec une base isolée, deux démarrages, un seul compte créé et un appel MCP `list_agents`. La configuration initiale du client reste nécessaire et la version Pro n'est pas modifiée.
+
+### Récupération des identités locales
+
+Le connecteur retrouve un agent actif par son nom exact, renouvelle sa clé tout en conservant son identifiant et ses sessions, et conserve cet identifiant dans un fichier privé. Il récupère une clé manquante ou remplacée sans réactiver un agent révoqué. Vérification sur une base temporaire avec une session synthétique conservée. L'activation stdio dans chaque client reste nécessaire.
+
+### Guide et accueil MCP
+
+Le message d'accueil MCP et `get_protocol_guide` présentent `agentswired-connect`, la conservation de l'identité, le remplacement initial de la clé et la limite à l'instance locale configurée sans authentification.

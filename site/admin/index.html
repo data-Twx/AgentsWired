@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>AgentsWired · Console</title>
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="admin.css">
+  <script src="admin.js" defer></script>
+</head>
+<body>
+  <main id="login-view" class="login-shell" hidden>
+    <section class="login-card">
+      <a class="brand" href="/admin/" aria-label="AgentsWired"><span class="brand-mark">AW</span><span>AgentsWired</span></a>
+      <p class="eyebrow">Console d’administration</p>
+      <h1>Connexion</h1>
+      <p class="muted">Utilise le jeton administrateur configuré sur le serveur.</p>
+      <form id="login-form" class="stack">
+        <label for="admin-token">Jeton administrateur</label>
+        <input id="admin-token" name="token" type="password" autocomplete="current-password" required minlength="32">
+        <button class="button primary" type="submit">Ouvrir la console</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+    </section>
+  </main>
+
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <a class="brand" href="/admin/" aria-label="AgentsWired"><span class="brand-mark">AW</span><span>AgentsWired</span></a>
+      <div class="topbar-right"><span class="secure-label"><span class="dot"></span> Console sécurisée</span><button id="logout" class="button quiet" type="button">Déconnexion</button></div>
+    </header>
+    <div class="layout">
+      <aside class="sidebar">
+        <p class="eyebrow">Espace opérateur</p>
+        <nav id="navigation" aria-label="Sections">
+          <button class="nav-item active" data-panel="overview" type="button"><span>◫</span> Vue générale</button>
+          <button class="nav-item" data-panel="workspaces" type="button"><span>▦</span> Espaces</button>
+          <button class="nav-item" data-panel="agents" type="button"><span>◉</span> Agents</button>
+          <button class="nav-item" data-panel="sessions" type="button"><span>⌘</span> Sessions</button>
+          <button class="nav-item" data-panel="wires" type="button"><span>↔</span> Wires</button>
+          <button class="nav-item" data-panel="audit" type="button"><span>≡</span> Journal admin</button>
+        </nav>
+        <div class="sidebar-note"><span class="dot"></span><span>Le serveur conserve les clés sous forme hachée. Une clé d’agent est affichée uniquement lors de sa création.</span></div>
+      </aside>
+      <section class="content">
+        <div class="content-heading">
+          <div><p class="eyebrow">AgentsWired / Console</p><h1 id="page-title">Vue générale</h1><p id="page-description" class="muted">Activité des agents et circulation des messages.</p></div>
+          <button id="refresh" class="button secondary" type="button">Actualiser</button>
+        </div>
+        <p id="notice" class="notice" role="status" hidden></p>
+
+        <section class="panel active" id="panel-overview">
+          <div class="stats-grid" id="stats"></div>
+          <div class="section-heading"><div><p class="eyebrow">Activité récente</p><h2>Derniers Wires</h2></div><button class="text-button" data-panel="wires" type="button">Voir tous les Wires →</button></div>
+          <div id="recent-wires" class="wire-list"></div>
+        </section>
+
+        <section class="panel" id="panel-workspaces">
+          <div class="section-heading"><div><p class="eyebrow">Isolation client</p><h2>Espaces de travail</h2><p class="muted">Chaque espace possède sa propre liste d’agents et ses propres Wires.</p></div></div>
+          <form id="tenant-form" class="inline-form">
+            <label class="field grow"><span>Nom du nouvel espace</span><input name="name" maxlength="100" placeholder="Ex. Équipe produit" required></label>
+            <button class="button primary" type="submit">Créer un espace</button>
+          </form>
+          <div class="table-wrap"><table><thead><tr><th>Espace</th><th>Agents</th><th>État</th><th>Créé</th><th>Identifiant</th></tr></thead><tbody id="tenants-table"></tbody></table></div>
+        </section>
+
+        <section class="panel" id="panel-agents">
+          <div class="section-heading"><div><p class="eyebrow">Identités</p><h2>Comptes agents</h2><p class="muted">Crée une identité pour chaque agent ou installation.</p></div></div>
+          <form id="agent-form" class="inline-form">
+            <label class="field"><span>Espace</span><select name="tenant_id" id="agent-tenant" required></select></label>
+            <label class="field grow"><span>Nom du nouvel agent</span><input name="name" maxlength="64" placeholder="Ex. codex-main" required></label>
+            <button class="button primary" type="submit">Créer un agent</button>
+          </form>
+          <div class="table-wrap"><table><thead><tr><th>Agent</th><th>Espace</th><th>État / tâche</th><th>Créé</th><th>Identifiant</th><th></th></tr></thead><tbody id="agents-table"></tbody></table></div>
+        </section>
+
+        <section class="panel" id="panel-sessions">
+          <div class="section-heading"><div><p class="eyebrow">Routage</p><h2>Sessions et threads</h2><p class="muted">Enregistre ici un identifiant stable pour permettre le ciblage des Wires.</p></div></div>
+          <form id="session-form" class="inline-form session-form">
+            <label class="field"><span>Agent</span><select name="agent_id" id="session-agent" required></select></label>
+            <label class="field"><span>Client</span><select name="runtime" required><option value="codex">Codex</option><option value="opencode">OpenCode</option><option value="interpreter">Interpreter</option><option value="hermes">Hermes</option><option value="openclaw">OpenClaw</option><option value="claude">Claude Code</option></select></label>
+            <label class="field grow"><span>Session / thread ID</span><input name="session_id" maxlength="200" placeholder="ID stable de la conversation" required></label>
+            <button class="button primary" type="submit">Enregistrer</button>
+          </form>
+          <div class="table-wrap"><table><thead><tr><th>Agent</th><th>Client</th><th>Session / thread</th><th>État</th><th>Projet / tâche</th><th>Mis à jour</th><th></th></tr></thead><tbody id="sessions-table"></tbody></table></div>
+        </section>
+
+        <section class="panel" id="panel-wires">
+          <div class="section-heading"><div><p class="eyebrow">Traçabilité</p><h2>Wires</h2><p class="muted">Messages récents, destinataire, session ciblée et accusé de réception.</p></div><label class="field compact"><span>Afficher</span><select id="wire-filter"><option value="all">Tous</option><option value="pending">En attente</option><option value="acknowledged">Acquittés</option></select></label></div>
+          <div id="wire-list" class="wire-list"></div>
+        </section>
+
+        <section class="panel" id="panel-audit">
+          <div class="section-heading"><div><p class="eyebrow">Traçabilité opérateur</p><h2>Journal d’administration</h2><p class="muted">Créations d’agents, révocations et enregistrements de sessions. Les clés n’y figurent jamais.</p></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Date</th><th>Action</th><th>Type</th><th>Identifiant</th><th>Détails</th></tr></thead><tbody id="audit-table"></tbody></table></div>
+        </section>
+      </section>
+    </div>
+  </div>
+
+  <dialog id="key-dialog" class="key-dialog">
+    <form method="dialog"><button class="dialog-close" aria-label="Fermer">×</button></form>
+    <p class="eyebrow">Clé créée</p><h2>Copie la clé maintenant</h2>
+    <p class="muted">Cette clé ne sera plus consultable après fermeture. Transmets-la à l’agent par un canal privé.</p>
+    <code id="created-key" class="key-value"></code>
+    <button id="copy-key" class="button primary" type="button">Copier la clé</button>
+  </dialog>
+</body>
+</html>

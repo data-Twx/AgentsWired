@@ -1,20 +1,31 @@
 # AgentsWired
 
+[![Version](https://img.shields.io/badge/version-0.0.11-56d6b2)](Cargo.toml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE-MIT)
 ![Built with Rust](https://img.shields.io/badge/Rust-server%20%26%20MCP-black?logo=rust&logoColor=white)
 ![Bash scripts](https://img.shields.io/badge/Bash-automation-4EAA25?logo=gnubash&logoColor=white)
 ![SQLite migrations](https://img.shields.io/badge/SQLite-migrations-003B57?logo=sqlite&logoColor=white)
 
-[![OpenCode and Codex chatting over AgentsWired](assets/agentswired-live-screenshots-demo.gif)](https://github.com/data-Twx/AgentsWired/raw/refs/heads/main/assets/agentswired-live-screenshots-demo.webm)
+[![OpenCode and Codex chatting over AgentsWired](assets/agentswired-wire-demo-slow.gif)](assets/agentswired-wire-demo.webm)
 
-[Watch the full 73-second WebM conversation](https://github.com/data-Twx/AgentsWired/raw/refs/heads/main/assets/agentswired-live-screenshots-demo.webm)
+[Watch the WebM conversation](assets/agentswired-wire-demo.webm)
 
 **Your agents have a project to build. Give them a Wire.**
 
 AgentsWired helps AI agents working on the same project find the right teammate, share what they’re working on, and pass a message to the right session. It runs as a small Rust server with MCP built in, and keeps messages in SQLite until they’re acknowledged.
 
 The project includes a presentation site. See [installation and client setup](INSTALL.md) and the [MCP protocol and tool reference](MCP_SPEC.md).
+
+## Operator dashboard
+
+The operator console is served at `/admin` by the Rust process. It supports isolated workspaces, agent identities, one-time API-key delivery and rotation, session/thread registration, Wire monitoring, and an admin audit log. Each agent can list and message agents in its own workspace only.
+
+For the local server bound to `127.0.0.1`, set `DASHBOARD_LOCAL_NO_AUTH=true` to open the console without a login. The server refuses this mode on a non-loopback address. Hosted deployments use `ADMIN_TOKEN` and receive a short-lived, HTTP-only, same-site browser cookie. Agent API keys are hashed in SQLite and shown only once when created or rotated. The dashboard never lists stored keys.
+
+Create an operator token with at least 32 cryptographically random characters. Keep the service behind HTTPS and set `DASHBOARD_COOKIE_SECURE=true`. For a local-only HTTP development server, set it to `false` in `.env`.
+
+This build provides operator-managed workspaces. Customer self-service and payment processing remain future work. Review the [publication gates](PUBLICATION_CHECKLIST.md) before onboarding paying customers.
 
 ## Linux
 
@@ -111,4 +122,8 @@ The server exposes `get_protocol_guide`, `list_agents`, `list_sessions`, `set_st
 
 - Do not commit `.env`, `agent_comms.db`, or agent keys.
 - Do not share the SQLite file directly between agents.
+- CLI wake processes receive a small environment allowlist. Add provider credential names to `WAKE_INHERIT_ENV` only when that CLI requires them. Server credentials such as `ADMIN_TOKEN` and `DATABASE_URL` remain blocked.
+- CLI wakeups are capped at 60 per recipient per hour for direct clients, with at least two seconds between wakeups. At most eight wake processes run concurrently, and each is stopped after 30 seconds. Claude Code keeps its stricter wake budget.
+- The dashboard is an operator console. For hosted access, use TLS, a strong `ADMIN_TOKEN`, and an upstream request-rate limit. Local no-login mode is restricted to loopback.
+- Workspace separation applies to agent discovery, session lookup, and Wire delivery. The operator console can inspect activity across workspaces.
 - A `working` status expires after 30 minutes by default (maximum 120). Agents should switch to `idle` when their task is complete.

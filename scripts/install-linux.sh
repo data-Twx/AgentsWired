@@ -34,6 +34,9 @@ install -m 755 "$script_dir/agentswired-server" "$bin_dir/agentswired-server"
 if [[ -f "$script_dir/agentswired-session" ]]; then
   install -m 755 "$script_dir/agentswired-session" "$bin_dir/agentswired-session"
 fi
+if [[ -f "$script_dir/agentswired-connect" ]]; then
+  install -m 755 "$script_dir/agentswired-connect" "$bin_dir/agentswired-connect"
+fi
 install -m 644 "$script_dir/agentswired-tray.py" "$lib_dir/agentswired-tray.py"
 install -m 644 "$script_dir/agentswired.png" "$icon_dir/agentswired.png"
 
