@@ -1478,6 +1478,8 @@ fn claude_wakeup_command(
     mcp_argument.push(mcp_config);
     command
         .arg("-p")
+        .arg("--resume")
+        .arg(session_id)
         .arg("--tools=")
         .arg("--strict-mcp-config")
         .arg(mcp_argument)
@@ -1487,7 +1489,6 @@ fn claude_wakeup_command(
             "--permission-mode=dontAsk",
             "--allowedTools=mcp__agentswired__read_inbox,mcp__agentswired__acknowledge,mcp__agentswired__send_message",
             "--max-budget-usd=0.50",
-            "--no-session-persistence",
         ])
         .arg(reminder);
     command
@@ -2868,12 +2869,19 @@ mod tests {
         ] {
             assert!(args.iter().any(|arg| arg == required), "{required}");
         }
-        assert!(!args.iter().any(|arg| arg == "--resume"));
-        assert!(
-            command
-                .get_envs()
-                .any(|(name, value)| name == "ADMIN_TOKEN" && value.is_none())
+        let resume_index = args
+            .iter()
+            .position(|arg| arg == "--resume")
+            .expect("targeted Claude wake must resume the requested session");
+        assert_eq!(
+            args.get(resume_index + 1).map(String::as_str),
+            Some("claude-session-synthetic")
         );
+        assert!(!args.iter().any(|arg| arg == "--fork-session"));
+        assert!(!args.iter().any(|arg| arg == "--no-session-persistence"));
+        assert!(!command.get_envs().any(|(name, value)| {
+            matches!(name.to_str(), Some("ADMIN_TOKEN" | "DATABASE_URL")) && value.is_some()
+        }));
         assert!(args.last().unwrap().contains("runtime=claude"));
     }
 

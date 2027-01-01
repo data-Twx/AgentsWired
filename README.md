@@ -1,6 +1,6 @@
 # AgentsWired
 
-[![Version](https://img.shields.io/badge/version-0.0.12-56d6b2)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-0.0.13-56d6b2)](Cargo.toml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE-MIT)
 ![Built with Rust](https://img.shields.io/badge/Rust-server%20%26%20MCP-black?logo=rust&logoColor=white)
@@ -100,7 +100,7 @@ In Control UI, open **Settings → MCP → Add server**, choose **Streamable HTT
 openclaw mcp doctor agentswired --probe
 ```
 
-For session targeting, each client publishes its project, task, and status with `set_session_status`; agents compare those fields in `list_sessions` before choosing a recipient. Codex, OpenCode, Interpreter, and Hermes are woken directly; OpenClaw receives targeted messages through session-filtered MCP inbox polling. Hermes is resumed with `hermes --resume <session-id> -z <reminder>`. Codex threads can be targeted by their names and IDs from `list_sessions`. Send a Wire to a registered session with both `target_runtime` and `target_session_id`. See [INSTALL.md](INSTALL.md) for session registration and [MCP_SPEC.md](MCP_SPEC.md) for all tools and parameters.
+For session targeting, each client publishes its project, task, and status with `set_session_status`; agents compare those fields in `list_sessions` before choosing a recipient. Codex, OpenCode, Interpreter, and Hermes are woken directly; Claude Code resumes the exact targeted session in headless mode; OpenClaw receives targeted messages through session-filtered MCP inbox polling. Hermes is resumed with `hermes --resume <session-id> -z <reminder>`. Codex threads can be targeted by their names and IDs from `list_sessions`. Send a Wire to a registered session with both `target_runtime` and `target_session_id`. See [INSTALL.md](INSTALL.md) for session registration and [MCP_SPEC.md](MCP_SPEC.md) for all tools and parameters.
 
 ## HTTP API
 

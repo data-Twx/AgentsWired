@@ -283,3 +283,11 @@ Le message d'accueil MCP et `get_protocol_guide` présentent `agentswired-connec
 - Les Wires dispatchés restent jusqu’à `acknowledge`. Un `task_hint` facultatif impose une égalité exacte avec la tâche publiée. Le dispatch retourne au plus une session à la fois et le statut reste consultable par expéditeur ou destinataire.
 - Ajout de la migration SQLite `0011_project_dispatch_queue.sql`, mise à jour de `MCP_SPEC.md`, du message d’accueil MCP et du README.
 - Vérification synthétique : un Wire reste queued sans session, une session d’un autre projet ne le reçoit pas, la session du projet le réclame, l’état passe à acknowledged.
+
+
+## 2027-01-01 — Reprise ciblée des sessions Claude Code
+
+- Le réveil Claude lançait `claude -p` sans `--resume` et ajoutait `--no-session-persistence`, ce qui créait une conversation éphémère au lieu de reprendre le thread ciblé.
+- Le réveil passe maintenant l’ID exact à `claude -p --resume <session_id>`, sans `--fork-session` ni `--no-session-persistence`. La configuration MCP stricte et la liste d’outils limitée restent actives.
+- Mise à jour du guide de protocole et du README. Version incrémentée à 0.0.13.
+- Vérifications : tests Rust complets réussis dans les deux variantes, y compris le test synthétique de reprise Claude.
