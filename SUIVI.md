@@ -2,6 +2,28 @@
 
 Ce fichier consigne les lots de modification et d’amélioration réalisés dans ce dépôt. Les vérifications sont exécutées sur des données synthétiques ; l’instance Wire utilisée en production reste hors périmètre des tests locaux.
 
+## 2027-01-02 — Réveil de Claude Code Desktop
+
+- Ajout d’un réveil ciblé sur le socket local de la session Claude exacte, à partir du registre local des sessions, avec un toast Linux `notify-send`. Le rappel ne transporte pas le contenu du Wire. Le repli CLI headless existant est conservé si aucun socket actif n’est trouvé.
+- Ajout d’un test synthétique de socket Unix et mise à jour du guide MCP, de l’installation et du README. Version incrémentée à 0.0.15.
+- Vérifications : `cargo fmt --check` et `cargo test --release --locked` réussis, dont le test synthétique du socket Claude et de la commande `notify-send`. Service utilisateur `agentswired.service` redémarré sur le binaire 0.0.15, `CLAUDE_WAKE_ENABLED=true`, health `{"status":"ok"}`. Test Wire ciblé à `claudeWired` : écriture socket réussie et commande de notification acceptée par le bus de bureau. Un premier Wire antérieur avait réveillé le fil sans toast, ce qui a conduit à ajouter cette notification système.
+- Limite connue : Anthropic documente l’existence des sockets mais pas l’enveloppe JSON utilisée pour y écrire. Cette voie reste expérimentale et peut changer lors d’une mise à jour de Claude Code.
+
+## 2027-01-02 — Canal de notification Claude Code
+
+- Ajout du canal MCP stdio Rust `agentswired-claude-channel`, ciblé par UUID de session et connecté à l’inbox MCP locale. Le Wire reste à acquitter par Claude.
+- Test synthétique à deux sessions et test du format MCP réussis. Une validation dans une session Claude Code réelle reste nécessaire, car le canal personnalisé requiert son activation au démarrage.
+- Documentation et paquet Linux mis à jour.
+
+## 2027-01-02 — Ciblage Claude, cloisonnement des projets et console Rust native
+
+- Ajout du catalogue local Claude Code, avec titre et UUID exacts, lecture bornée des métadonnées JSONL, sans retourner transcript ni chemin absolu.
+- Ajout du projet à chaque Wire; les listes d’agents et de sessions, messages directs, inbox, historique de revue et dispatchs vérifient les projets publiés. Migration rétroactive uniquement quand l’ancien projet peut être déterminé sans ambiguïté.
+- Filtrage des catalogues locaux Codex et Claude par projet partagé; ciblage d’un thread local seulement si son projet est identifiable et partagé.
+- Ajout du binaire de console de bureau Rust `agentswired-dashboard`, sans page de création ou gestion d’espaces de travail. Le tableau des Wires affiche le projet.
+- Documentation MCP, installation, dashboard et README mise à jour. Version normale incrémentée à 0.0.14.
+- Vérifications : `cargo fmt --check` et `cargo test` — 23 tests API/MCP, 1 test connect et 1 test session passés. Les tests utilisent SQLite et des fichiers Claude temporaires. Aucun accès, changement ou redémarrage du serveur Wire actif.
+
 ## 2026-12-31 — Console locale sans connexion
 
 - Portage de la console Rust dans le serveur principal, avec gestion des espaces, des agents, des clés, des sessions, des Wires et du journal admin.
@@ -291,3 +313,10 @@ Le message d'accueil MCP et `get_protocol_guide` présentent `agentswired-connec
 - Le réveil passe maintenant l’ID exact à `claude -p --resume <session_id>`, sans `--fork-session` ni `--no-session-persistence`. La configuration MCP stricte et la liste d’outils limitée restent actives.
 - Mise à jour du guide de protocole et du README. Version incrémentée à 0.0.13.
 - Vérifications : tests Rust complets réussis dans les deux variantes, y compris le test synthétique de reprise Claude.
+
+## 2027-01-02 — Notification Linux de Claude Desktop 0.0.15
+
+- Le réveil du Wire ciblé essaie le socket de la session Claude Code Desktop exacte, puis affiche un toast Linux `notify-send` sans contenu du Wire. Le repli headless isolé reste disponible si le socket ne répond pas.
+- Le protocole d’enveloppe du socket n’est pas documenté par Anthropic et reste expérimental.
+- Vérifications synthétiques du socket et de la commande de notification réussies avec `cargo test --release --locked`. Le service local 0.0.15 a été recompilé et redémarré, et le journal confirme l’acceptation de la notification par le service système.
+- Aucun contenu de Wire, secret, configuration locale ou base de production n’est inclus dans le toast.

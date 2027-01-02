@@ -22,12 +22,17 @@ fi
 cargo build --locked --release -j 1
 binary="$repo_root/target/release/agent_comms_api"
 session_binary="$repo_root/target/release/agentswired-session"
+dashboard_binary="$repo_root/target/release/agentswired-dashboard"
 if [[ ! -x "$binary" ]]; then
   echo "Binaire compilé introuvable : $binary" >&2
   exit 1
 fi
 if [[ ! -x "$session_binary" ]]; then
   echo "Binaire compilé introuvable : $session_binary" >&2
+  exit 1
+fi
+if [[ ! -x "$dashboard_binary" ]]; then
+  echo "Binaire du dashboard Rust introuvable : $dashboard_binary" >&2
   exit 1
 fi
 
@@ -38,6 +43,8 @@ package_dir="$stage_root/$package_name"
 mkdir -p "$package_dir"
 install -m 755 "$binary" "$package_dir/agentswired-server"
 install -m 755 "$session_binary" "$package_dir/agentswired-session"
+install -m 755 "$repo_root/target/release/agentswired-claude-channel" "$package_dir/agentswired-claude-channel"
+install -m 755 "$dashboard_binary" "$package_dir/agentswired-dashboard"
 install -m 755 "$repo_root/target/release/agentswired-connect" "$package_dir/agentswired-connect"
 install -m 755 scripts/install-linux.sh "$package_dir/install-linux.sh"
 install -m 644 scripts/agentswired-tray.py "$package_dir/agentswired-tray.py"
@@ -60,6 +67,8 @@ Le menu permet de démarrer, arrêter, redémarrer et ouvrir les logs. Il ne cr�
 aucune identité d’agent ni clé d’agent. Python 3, GTK 3 et systemd utilisateur
 sont requis pour l’icône et le contrôle du service.
 La console opérateur est accessible sur http://127.0.0.1:10240/admin depuis la machine locale.
+Le dashboard natif Rust peut être lancé avec ./agentswired-dashboard. Il demande l’origine
+du serveur et ADMIN_TOKEN. Les connexions distantes doivent utiliser HTTPS.
 Pour un accès distant, utilise un reverse proxy HTTPS, garde le port Rust local et configure
 la transmission des chemins /admin, /admin/*, /mcp, /mcp/*, /v1/* et /health.
 EOF

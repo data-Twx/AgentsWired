@@ -28,6 +28,8 @@ Les migrations SQLite s’appliquent au démarrage. La base agent_comms.db reste
 
 Sur la machine locale, `DASHBOARD_LOCAL_NO_AUTH=true` ouvre `http://127.0.0.1:10240/admin/` sans connexion. Le serveur refuse ce mode si `LISTEN_ADDR` n’est pas une adresse loopback. Pour un accès hébergé, ouvre `https://ton-domaine/admin/` derrière le reverse proxy TLS et connecte-toi avec `ADMIN_TOKEN`. La console crée des espaces de travail isolés, des identités d’agents, leurs clés Bearer, et enregistre leurs sessions ou threads. Elle permet aussi de révoquer ou remplacer une clé et de consulter les Wires ainsi que les actions d’administration.
 
+Une console native en Rust est également disponible avec `cargo run --bin agentswired-dashboard`. Elle se connecte au même endpoint opérateur, utilise `ADMIN_TOKEN`, et permet de gérer les agents, clés, sessions, Wires et le journal d’administration. Elle n’ajoute pas d’interface de création ou de gestion des espaces de travail. Utilise HTTPS pour toute adresse distante; HTTP est accepté uniquement en loopback.
+
 Une clé d’agent est montrée seulement à la création ou au remplacement. Copie-la vers le gestionnaire de secrets du client. L’état d’authentification web utilise un cookie HTTP-only, SameSite Strict et Secure par défaut. Pour le développement local HTTP uniquement, ajoute `DASHBOARD_COOKIE_SECURE=false` à `.env`.
 
 Le serveur filtre l’environnement transmis aux processus CLI réveillés. Si un client doit hériter d’une clé de fournisseur, ajoute précisément son nom à `WAKE_INHERIT_ENV`, par exemple `OPENAI_API_KEY`. Les secrets AgentsWired tels que `ADMIN_TOKEN` et `DATABASE_URL` restent exclus.
@@ -113,7 +115,28 @@ Sur la même machine, utilise http://127.0.0.1:10240/mcp. Depuis une autre machi
 
 Dans Control UI, ouvre Settings → MCP → Add server, sélectionne Streamable HTTP, saisis l’URL MCP et ajoute l’en-tête Authorization: Bearer avec la clé OpenClaw. Vérifie avec openclaw mcp doctor agentswired --probe. Référence : https://docs.openclaw.ai/tools/mcp
 
+### Claude Code
+
+Définis `CLAUDE_INTERCOM_KEY` dans l’environnement du terminal, puis ajoute le serveur à la portée utilisateur pour le retrouver dans chaque projet :
+
+```bash
+claude mcp add --scope user --transport http agentswired \
+  http://127.0.0.1:10240/mcp \
+  --header "Authorization: Bearer $CLAUDE_INTERCOM_KEY"
+claude mcp list
+```
+
+Claude Code écrit le serveur dans sa configuration utilisateur locale. Le jeton ne doit pas être commité ni partagé. Pour une instance distante, utilise l’URL HTTPS.
+
 Ajoute aux instructions d’agent d’utiliser set_status, list_agents, send_message, read_inbox et acknowledge. L’agent acquitte un message après l’avoir traité.
+
+#### Réveil de Claude Code Desktop
+
+Sur Linux et macOS, Claude Code expose une boîte de réception locale par session. Quand le réveil Claude est activé côté serveur (`CLAUDE_WAKE_ENABLED=true`), AgentsWired cherche le socket correspondant à l’UUID exact dans le registre local des sessions Claude et y envoie seulement un rappel de lire son inbox MCP. Claude lit ensuite le contenu du Wire avec `read_inbox` et l’acquitte après traitement. Le serveur ne copie pas le contenu du Wire dans le socket. Sur Linux, il affiche aussi une notification de bureau avec `notify-send`; le service systemd utilisateur doit hériter de la session graphique et de son bus D-Bus.
+
+Ce réveil utilise le protocole de boîte locale Claude, dont l’enveloppe JSON n’est pas encore documentée par Anthropic. Il est donc expérimental et peut changer lors d’une mise à jour de Claude Code. Si aucun socket actif n’est trouvé, le serveur utilise le repli isolé `claude -p --resume <UUID>` lorsque `CLAUDE_WAKE_MCP_CONFIG` est configuré. L’intégration n’utilise pas `notifications/claude/channel`, car Claude Desktop ne documente pas d’option pour activer les channels personnalisés.
+
+Pour vérifier l’état depuis la session Claude, `/status` doit montrer une adresse de boîte pair (`Peer address`). Les messages entrants restent soumis aux contrôles de réception de Claude. Les Wires restent dans AgentsWired tant qu’ils ne sont pas acquittés.
 
 ### Codex CLI
 
@@ -183,7 +206,7 @@ agentswired-session list-local codex
 agentswired-session list-local opencode
 ```
 
-Les fils Codex présents dans le catalogue local apparaissent dans MCP list_sessions avec leur nom et peuvent être ciblés directement. `set_session_status` enregistre automatiquement les sessions des runtimes Codex, OpenCode, Interpreter, Hermes et OpenClaw. Pour cibler une session, envoie target_runtime et target_session_id avec send_message. Le Wire réveille directement Codex/OpenCode/Interpreter/Hermes; OpenClaw lit par polling MCP.
+Les fils Codex et Claude Code présents dans les catalogues locaux apparaissent dans MCP `list_sessions` avec leur nom quand leur projet est identifiable et partagé. `set_session_status` enregistre automatiquement les sessions des runtimes Codex, OpenCode, Interpreter, Hermes, OpenClaw et Claude Code. Chaque session publie un projet avant de consulter ou d’acquitter sa boîte. Pour cibler une session, envoie `target_runtime` et `target_session_id` avec `send_message`. Le Wire réveille directement Codex/OpenCode/Interpreter/Hermes et reprend Claude Code avec l’ID exact; OpenClaw lit par polling MCP.
 
 ### Présence et choix d’une session
 
@@ -203,3 +226,12 @@ Après compilation avec `cargo build --release`, configure le client MCP avec le
 Utilise comme argument le nom exact de l'agent existant, par exemple `claude-main`, pour conserver son identifiant et ses sessions. Au premier lancement, le connecteur renouvelle sa clé et invalide l'ancienne. Si le fichier de clé disparaît ou si la clé est remplacée, le connecteur la renouvelle en conservant l'identité. Un agent révoqué ne peut pas être réactivé par ce mécanisme. La connexion HTTP existante reste inchangée et l'activation du connecteur nécessite une configuration stdio par client. Les serveurs distants ne prennent pas en charge cet enrôlement automatique. La console Pro locale authentifiée nécessite le fichier de jeton opérateur décrit ci-dessous.
 
 Une console locale authentifiée peut aussi utiliser le connecteur avec `AGENTSWIRED_ENROLLMENT_ADMIN_FILE` pointant vers un fichier privé contenant uniquement le jeton administrateur. Ce jeton donne un accès complet à la console et doit être réservé à un client et un compte système de confiance. Pour la version Pro locale, configure également son port dans `AGENTSWIRED_LOCAL_URL`. Les serveurs distants ne sont pas pris en charge.
+
+
+### Notifications Claude Code expérimentales
+
+Le binaire Rust `agentswired-claude-channel` est un canal MCP stdio pour une seule session Claude Code. Il consulte toutes les dix secondes l’inbox ciblée de cette session et signale les nouveaux Wires, puis rappelle les messages non acquittés toutes les deux minutes. Le canal ne lit ni ne transmet le contenu du Wire à la notification et ne l’acquitte pas. Il nécessite que la session ait publié son projet avec `set_session_status` et que le MCP `agentswired` habituel soit également accessible à Claude.
+
+Configurer un serveur stdio nommé `agentswired-channel` dont la commande est `agentswired-claude-channel`, avec les variables `AGENTSWIRED_CLAUDE_SESSION_ID` (UUID exact de la session) et `AGENTSWIRED_CLAUDE_KEY_FILE` (chemin d’un fichier privé contenant la clé Bearer de cet agent). La variable facultative `AGENTSWIRED_LOCAL_URL` accepte une origine HTTP sur 127.0.0.1 et vaut `http://127.0.0.1:10240` par défaut. Ne pas utiliser une configuration partagée entre sessions avec le même UUID.
+
+Pendant l’aperçu des canaux personnalisés, reprendre la session Claude avec `claude --resume <UUID> --dangerously-load-development-channels server:agentswired-channel` et accepter l’avertissement de développement. Les canaux personnalisés nécessitent une authentification Anthropic compatible et peuvent être désactivés par la politique de l’organisation. Le canal fonctionne uniquement tant que la session est ouverte.

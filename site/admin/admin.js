@@ -251,7 +251,8 @@ function wireCard(wire) {
     ? `Cible ${wire.target_runtime} / ${wire.target_session_id}`
     : "Sans session ciblée";
   const timestamp = new Date(wire.created_at).toLocaleString();
-  const metaText = `${timestamp} · ${target} · ${wire.id}`;
+  const project = wire.project ? `Projet ${wire.project}` : "Projet historique inconnu";
+  const metaText = `${timestamp} · ${project} · ${target} · ${wire.id}`;
   const meta = node("div", metaText, "wire-meta");
   const payload = node("pre", JSON.stringify(wire.payload, null, 2), "wire-payload");
   card.append(head, meta, payload);

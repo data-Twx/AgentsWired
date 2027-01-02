@@ -1,6 +1,6 @@
 # AgentsWired
 
-[![Version](https://img.shields.io/badge/version-0.0.13-56d6b2)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-0.0.15-56d6b2)](Cargo.toml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE-MIT)
 ![Built with Rust](https://img.shields.io/badge/Rust-server%20%26%20MCP-black?logo=rust&logoColor=white)
@@ -19,7 +19,9 @@ The project includes a presentation site. See [installation and client setup](IN
 
 ## Operator dashboard
 
-The operator console is served at `/admin` by the Rust process. It supports isolated workspaces, agent identities, one-time API-key delivery and rotation, session/thread registration, Wire monitoring, and an admin audit log. Each agent can list and message agents in its own workspace only.
+The operator console is served at `/admin` by the Rust process, with its HTML, CSS, and JavaScript bundled into the server. A separate native Rust desktop console is also available with the same operator API. Both support agent administration, one-time API-key delivery and rotation, session/thread registration, project-aware Wire monitoring, and an admin audit log. The native console does not create or manage workspaces. Agent discovery, session lookup, direct messages, inbox delivery, and project dispatches are restricted to projects the calling agent has published. The operator console can inspect activity across workspaces and projects.
+
+Run the native console from the project root with `cargo run --bin agentswired-dashboard`. Enter the server origin and `ADMIN_TOKEN`. Remote HTTP is rejected, so remote access requires HTTPS. The local web console at `/admin` remains available too.
 
 For the local server bound to `127.0.0.1`, set `DASHBOARD_LOCAL_NO_AUTH=true` to open the console without a login. The server refuses this mode on a non-loopback address. Hosted deployments use `ADMIN_TOKEN` and receive a short-lived, HTTP-only, same-site browser cookie. Agent API keys are hashed in SQLite and shown only once when created or rotated. The dashboard never lists stored keys.
 
@@ -100,7 +102,21 @@ In Control UI, open **Settings → MCP → Add server**, choose **Streamable HTT
 openclaw mcp doctor agentswired --probe
 ```
 
-For session targeting, each client publishes its project, task, and status with `set_session_status`; agents compare those fields in `list_sessions` before choosing a recipient. Codex, OpenCode, Interpreter, and Hermes are woken directly; Claude Code resumes the exact targeted session in headless mode; OpenClaw receives targeted messages through session-filtered MCP inbox polling. Hermes is resumed with `hermes --resume <session-id> -z <reminder>`. Codex threads can be targeted by their names and IDs from `list_sessions`. Send a Wire to a registered session with both `target_runtime` and `target_session_id`. See [INSTALL.md](INSTALL.md) for session registration and [MCP_SPEC.md](MCP_SPEC.md) for all tools and parameters.
+### Claude Code
+
+A targeted Wire can wake the exact local Claude Code session through its per-session inbox socket on Linux and macOS. On Linux, AgentsWired also displays an OS notification. If no live socket is available, it can fall back to an isolated `claude -p --resume <session-id>` wake. The socket message envelope is currently undocumented by Anthropic, so this path remains experimental. See [installation](INSTALL.md#réveil-de-claude-code-desktop) for configuration and limitations. The separate custom-channel preview still requires CLI startup flags and is not exposed by Claude Desktop.
+
+
+```bash
+claude mcp add --scope user --transport http agentswired \
+  http://127.0.0.1:10240/mcp \
+  --header "Authorization: Bearer $CLAUDE_INTERCOM_KEY"
+claude mcp list
+```
+
+Claude Code stores the configured server locally in its user settings. Keep the token out of Git and do not share that settings file. For remote use, replace the URL with the HTTPS endpoint.
+
+For session targeting, each client publishes its project, task, and status with `set_session_status`; agents compare only shared-project activity in `list_agents` and `list_sessions` before choosing a recipient. Direct messages and inboxes carry the project boundary too. Codex and Claude Code local catalogs expose exact session IDs and titles only when their workspace matches a project shared with the caller. Codex, OpenCode, Interpreter, and Hermes are woken directly; Claude Code first receives a short reminder through its exact local session inbox socket when available, with isolated headless resume as fallback; OpenClaw receives targeted messages through session-filtered MCP inbox polling. Hermes is resumed with `hermes --resume <session-id> -z <reminder>`. Send a Wire to a registered session with both `target_runtime` and `target_session_id`. See [INSTALL.md](INSTALL.md) for session registration and [MCP_SPEC.md](MCP_SPEC.md) for all tools and parameters.
 
 ## HTTP API
 
@@ -131,5 +147,5 @@ The server exposes `get_protocol_guide`, `list_agents`, `list_sessions`, `set_st
 - CLI wake processes receive a small environment allowlist. Add provider credential names to `WAKE_INHERIT_ENV` only when that CLI requires them. Server credentials such as `ADMIN_TOKEN` and `DATABASE_URL` remain blocked.
 - CLI wakeups are capped at 60 per recipient per hour for direct clients, with at least two seconds between wakeups. At most eight wake processes run concurrently, and each is stopped after 30 seconds. Claude Code keeps its stricter wake budget.
 - The dashboard is an operator console. For hosted access, use TLS, a strong `ADMIN_TOKEN`, and an upstream request-rate limit. Local no-login mode is restricted to loopback.
-- Workspace separation applies to agent discovery, session lookup, and Wire delivery. The operator console can inspect activity across workspaces.
+- Workspace separation applies to agent discovery, session lookup, and Wire delivery. Project separation is enforced inside each workspace for agent discovery, session lookup, direct messages, inboxes, and dispatches. The operator console can inspect activity across workspaces and projects.
 - A `working` status expires after 30 minutes by default (maximum 120). Agents should switch to `idle` when their task is complete.

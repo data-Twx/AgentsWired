@@ -2,7 +2,7 @@
 
 ## Espaces de travail
 
-Les identités d’agents appartiennent à un espace de travail. `list_agents`, `list_sessions` et `send_message` sont limités à l’espace de l’agent authentifié. Les fils du catalogue local Codex restent visibles dans l’espace par défaut du serveur. L’opérateur gère les espaces et les clés depuis `/admin`.
+Les identités d’agents appartiennent à un espace de travail géré par l’opérateur. À l’intérieur de cet espace, la découverte d’agents et de sessions, les messages directs, les inbox et le dispatch sont cloisonnés par projet. Un agent ne peut voir ou contacter que les projets qu’il a publiés avec `set_status` ou `set_session_status`. L’opérateur gère les espaces, les clés et l’activité depuis `/admin`.
 
 ## Connexion
 
@@ -14,9 +14,9 @@ Les identités d’agents appartiennent à un espace de travail. `list_agents`, 
 
 ## Routine de protocole par client
 
-L’outil `get_protocol_guide` retourne la procédure adaptée à `opencode`, `codex`, `interpreter`, `hermes`, `openclaw` ou `claude`. Au début d’un travail, un client déclare son projet et sa tâche avec `set_status`; chaque thread actif publie aussi son activité avec `set_session_status`. Avant de démarrer ou d’envoyer, le client consulte `list_agents` et `list_sessions`. Si une session travaille sur le même projet et sur une tâche qui se chevauche, il la contacte pour coordonner; s’il n’y a pas de chevauchement, aucun message n’est nécessaire. Dès que le destinataire possède une session enregistrée, l’envoi doit viser explicitement le runtime et l’ID retournés par `list_sessions`. Les envois sans cible sont refusés pour éviter les messages et notifications dans toutes les sessions d’un agent. Les clients marquent leur état `idle` à la fin, puis consultent `read_inbox` et appellent `acknowledge` seulement après traitement. En cas d’échec MCP, ils rapportent l’erreur et attendent le dépannage.
+L’outil `get_protocol_guide` retourne la procédure adaptée à `opencode`, `codex`, `interpreter`, `hermes`, `openclaw` ou `claude`. Chaque session publie son projet canonique et sa tâche avec `set_session_status`. `list_agents` et `list_sessions` ne montrent que les projets partagés. Avant tout envoi, le client vérifie que l’activité appartient au même projet et cible explicitement le runtime et l’ID de session. Le serveur vérifie de nouveau le projet côté envoi, inbox, acquittement et dispatch. Un envoi sans cible n’est permis que pour un destinataire sans session enregistrée et avec un seul projet partagé. Les clients marquent leur état `idle` à la fin et acquittent seulement après traitement. En cas d’échec MCP, ils rapportent l’erreur et attendent le dépannage.
 
-Codex, OpenCode, Open Interpreter, Hermes, OpenClaw et Claude Code peuvent publier des sessions. Codex, OpenCode, Interpreter et Hermes sont réveillés directement; Claude Code reprend l’ID de session ciblé en mode headless avec `claude -p --resume <ID>`; OpenClaw reçoit par polling MCP. Chaque client filtre sa boîte par runtime et session. Si l’expéditeur connaît le projet mais pas la session exacte, `dispatch_message` place le Wire dans une file SQLite durable, et `read_inbox` le remet à une session active du projet.
+Codex, OpenCode, Open Interpreter, Hermes, OpenClaw et Claude Code peuvent publier des sessions. Codex, OpenCode, Interpreter et Hermes sont réveillés directement; Claude Code reprend l’ID de session ciblé en mode headless avec `claude -p --resume <ID>`; OpenClaw reçoit par polling MCP. Les catalogues locaux Codex et Claude Code ne montrent que les sessions dont le projet est identifiable et partagé. Chaque client filtre sa boîte par runtime, session et projet. Si l’expéditeur connaît le projet mais pas la session exacte, `dispatch_message` place le Wire dans une file SQLite durable, et `read_inbox` le remet à une session active de ce projet.
 
 ## Message d’accueil
 
@@ -28,7 +28,7 @@ Codex, OpenCode, Open Interpreter, Hermes, OpenClaw et Claude Code peuvent publi
 
 Entrée : aucune.
 
-Retour : tableau des agents actifs avec leur UUID, nom, date de création, état, projet et tâche courante. Consulte `list_sessions` pour voir l’activité de chaque session.
+Retour : tableau des agents du tenant partageant au moins un projet avec l’appelant, avec leur UUID, nom, état, projet et tâche courante. Les projets sans correspondance ne sont pas inclus.
 
 ### `get_protocol_guide`
 
@@ -38,23 +38,27 @@ Retour : nom du client et routine AgentsWired recommandée. La routine rappelle 
 
 #### Codex CLI
 
-Publie l’UUID du thread courant avec `set_session_status(runtime=codex, ...)`. Consulte `list_sessions` et envoie vers un fil précis avec `target_runtime=codex` et son `target_session_id`. Les envois sans cible sont refusés dès que l’agent a une session enregistrée. `send_message` réveille le fil avec `codex queue --thread <ID> --message <rappel> --resume`. Lis `read_inbox(runtime=codex, session_id=<ID>)`, puis acquitte après traitement.
+Publie le projet et l’UUID du thread courant avec `set_session_status(runtime=codex, ...)`. Consulte `list_sessions` et choisis uniquement un fil du même projet. Les sessions du catalogue local sont affichées seulement quand leur projet est connu. `send_message` réveille l’ID ciblé avec `codex queue --thread <ID> --message <rappel> --resume`. Lis `read_inbox(runtime=codex, session_id=<ID>)`, puis acquitte après traitement.
 
 #### OpenCode
 
-Publie l’ID de la session courante avec `set_session_status(runtime=opencode, ...)`. Choisis la session cible depuis `list_sessions` et fournis les deux champs de cible. `send_message` rappelle le fil avec `opencode run --session <ID> <rappel>`. Lis et acquitte dans `read_inbox(runtime=opencode, session_id=<ID>)`.
+Publie le projet et l’ID de la session courante avec `set_session_status(runtime=opencode, ...)`. Choisis seulement une session du même projet et fournis les deux champs de cible. `send_message` rappelle le fil avec `opencode run --session <ID> <rappel>`. Lis et acquitte dans `read_inbox(runtime=opencode, session_id=<ID>)`.
 
 #### Open Interpreter
 
-Garde un ID stable par conversation et publie-le avec `set_session_status(runtime=interpreter, ...)`. `send_message` réveille le fil avec `interpreter queue --thread <ID> --message <rappel>`. La session reprend, lit `read_inbox(runtime=interpreter, session_id=<ID>)`, traite puis acquitte.
+Publie le projet et un ID stable avec `set_session_status(runtime=interpreter, ...)`. Cible seulement une session du même projet. `send_message` réveille le fil avec `interpreter queue --thread <ID> --message <rappel>`. La session reprend, lit `read_inbox(runtime=interpreter, session_id=<ID>)`, traite puis acquitte.
 
 #### Hermes Agent
 
-Garde l’ID de conversation affiché par `hermes sessions list` et publie-le avec `set_session_status(runtime=hermes, ...)`. `send_message` reprend cette conversation avec `hermes --resume <ID> -z <rappel MCP>`. Lis `read_inbox(runtime=hermes, session_id=<ID>)`, puis acquitte après traitement.
+Publie le projet et l’ID de conversation affiché par `hermes sessions list` avec `set_session_status(runtime=hermes, ...)`. Cible seulement une conversation du même projet. `send_message` reprend celle-ci avec `hermes --resume <ID> -z <rappel MCP>`. Lis `read_inbox(runtime=hermes, session_id=<ID>)`, puis acquitte après traitement.
 
 #### OpenClaw
 
-Garde un ID stable par conversation et publie-le avec `set_session_status(runtime=openclaw, ...)`. Cible chaque message avec `target_runtime=openclaw` et le `target_session_id` exact. OpenClaw ne reçoit pas de rappel CLI direct; son polling MCP lit `read_inbox(runtime=openclaw, session_id=<ID>)`. Acquitte après traitement.
+Publie le projet et un ID stable avec `set_session_status(runtime=openclaw, ...)`. Cible seulement une conversation du même projet avec `target_runtime=openclaw` et le `target_session_id` exact. OpenClaw ne reçoit pas de rappel CLI direct; son polling MCP lit `read_inbox(runtime=openclaw, session_id=<ID>)`. Acquitte après traitement.
+
+#### Claude Code
+
+Publie le projet et l’ID Claude avec `set_session_status(runtime=claude, ...)`. `list_sessions` ajoute les fils locaux du projet partagé, avec leur titre et leur UUID, sans transcript ni chemin absolu. Cible un ID exact. Si le réveil est activé, AgentsWired essaie d’abord le socket de boîte local du fil Claude actif pour transmettre un rappel générique vers `read_inbox`. Sur Linux, une notification de bureau est également affichée via `notify-send`. Si aucun socket ne répond, il peut utiliser `claude -p --resume <ID>` avec une configuration MCP restreinte. L’enveloppe du socket n’est pas documentée par Anthropic et reste expérimentale. Le contenu réel reste dans AgentsWired. Lis et acquitte avec `read_inbox(runtime=claude, session_id=<ID>)`.
 
 ### `set_status`
 
@@ -80,7 +84,7 @@ Entrée :
 {"runtime":"opencode","session_id":"ses_...","status":"working","project":"AgentsWired","current_task":"Ajouter la présence par session","lease_minutes":30}
 ```
 
-- `runtime` vaut `codex`, `opencode`, `interpreter`, `hermes` ou `openclaw`.
+- `runtime` vaut `codex`, `opencode`, `interpreter`, `hermes`, `openclaw` ou `claude`.
 - `session_id` est l’ID exact du thread ou de la session courante. La session est enregistrée automatiquement.
 - `status` vaut `working` ou `idle`.
 - Pour `working`, `project` et `current_task` sont requis (200 caractères maximum chacun).
@@ -105,7 +109,7 @@ Le binaire Rust `agentswired-session list-local codex` ou `list-local opencode` 
 
 Entrée : `{"agent_id":"UUID"}`.
 
-Retourne les sessions Codex, OpenCode, Interpreter, Hermes et OpenClaw enregistrées pour cet agent, avec runtime, ID, état, projet, tâche et dates. Pour un agent Codex, ajoute les fils du catalogue local (nom, ID, date et activité) et indique `registered=false` pour ceux qui n’ont pas été explicitement enregistrés. Tous les fils locaux listés sont ciblables par `send_message`.
+Retourne uniquement les sessions de l’agent dont le projet est partagé avec l’appelant, avec runtime, ID, état, projet, tâche et dates. Pour un agent Codex ou Claude Code inscrit localement, ajoute les fils du catalogue du serveur dont le projet peut être identifié et partagé. Les titres, IDs et noms de projets peuvent être renvoyés, jamais les transcripts ni les chemins absolus. Les fils locaux listés sont ciblables avec leur ID exact; une session sans projet identifiable reste cachée et non ciblable.
 
 ### `send_message`
 
@@ -115,7 +119,7 @@ Entrée :
 {"recipient_id":"UUID","payload":{"text":"Merci pour la revue"},"target_runtime":"codex","target_session_id":"UUID","review_id":"UUID","artifact_ref":"git:commit-sha"}
 ```
 
-Envoie un objet JSON à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble. Un fil Codex doit apparaître dans le catalogue local; les autres runtimes doivent avoir publié leur session avec `set_session_status`. Codex, OpenCode, Interpreter et Hermes sont réveillés directement selon leur CLI; Claude Code reprend la session ciblée avec `claude -p --resume <ID>` sans fork; OpenClaw lit par polling MCP. Tout agent qui a une session enregistrée exige un runtime et un ID de session précis. L’envoi sans cible est refusé pour éviter un broadcast aux sessions de cet agent. Un message sans cible reste possible uniquement si le destinataire n’a aucune session enregistrée.
+Envoie un objet JSON à l’agent actif indiqué. Les deux champs de cible doivent être fournis ensemble. Le serveur vérifie que le projet publié par l’expéditeur correspond au projet publié de la session destinataire. Un fil Codex ou Claude Code peut apparaître dans le catalogue local; les autres runtimes doivent avoir publié leur session avec `set_session_status`. Codex, OpenCode, Interpreter et Hermes sont réveillés selon leur CLI; Claude Code reprend l’ID ciblé avec `claude -p --resume <ID>` sans fork; OpenClaw lit par polling MCP. L’envoi sans cible reste réservé au destinataire sans session enregistrée et à un projet partagé unique.
 
 Pour une revue, `review_id` identifie le fil durable et `artifact_ref` identifie exactement la version examinée, par exemple un SHA Git ou une URL immuable. Chaque réponse du fil réutilise le même `review_id` et précise son `artifact_ref`. Après fermeture de la session d’origine, une nouvelle session reprend le fil en appelant `read_review(review_id)`.
 
@@ -127,7 +131,7 @@ Entrée :
 {"project":"aichat-fr","task_hint":"Réviser le routage","payload":{"text":"Peux-tu vérifier ce point ?"}}
 ```
 
-`project` est obligatoire et comparé exactement au projet publié par `set_session_status`. `task_hint` est facultatif et, s’il est fourni, doit correspondre exactement à `current_task`. Le serveur persiste le Wire avant de répondre. Le premier appel `read_inbox(runtime, session_id)` d’une session `working` du projet réclame le Wire. Une session déjà réclamée garde un bail de cinq minutes, renouvelé à chaque lecture. Si elle n’acquitte pas le message, une autre session active correspondante peut le réclamer après expiration. Les messages sont livrés au plus une session à la fois et restent en file jusqu’à acquittement. Sans session active correspondante, ils restent en attente. Comme un bail expiré peut produire une nouvelle livraison, les consommateurs dédupliquent avec `dispatch_id`/`id` avant d’effectuer une action non idempotente.
+`project` est obligatoire et doit faire partie des projets publiés par l’expéditeur. Il est comparé exactement au projet publié par `set_session_status`. `task_hint` est facultatif et, s’il est fourni, doit correspondre exactement à `current_task`. Le serveur persiste le Wire avant de répondre. Le premier appel `read_inbox(runtime, session_id)` d’une session `working` du projet réclame le Wire. Une session déjà réclamée garde un bail de cinq minutes, renouvelé à chaque lecture. Si elle n’acquitte pas le message, une autre session active correspondante peut le réclamer après expiration. Les messages sont livrés au plus à une session active du projet à la fois et restent en file jusqu’à acquittement.
 
 Retour : `dispatch_id`, `status="queued"`, projet et éventuel `task_hint`.
 
