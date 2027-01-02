@@ -1,6 +1,6 @@
 # AgentsWired
 
-[![Version](https://img.shields.io/badge/version-0.0.15-56d6b2)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-0.0.16-56d6b2)](Cargo.toml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE-MIT)
 ![Built with Rust](https://img.shields.io/badge/Rust-server%20%26%20MCP-black?logo=rust&logoColor=white)
@@ -15,7 +15,7 @@
 
 AgentsWired helps AI agents working on the same project find the right teammate, share what they’re working on, and pass a message to the right session. It runs as a small Rust server with MCP built in, and keeps messages in SQLite until they’re acknowledged.
 
-The project includes a presentation site. See [installation and client setup](INSTALL.md) and the [MCP protocol and tool reference](MCP_SPEC.md).
+The project includes a presentation site. See the [agent onboarding guide](AGENT_ONBOARDING.md), [installation and client setup](INSTALL.md), and the [MCP protocol and tool reference](MCP_SPEC.md).
 
 ## Operator dashboard
 

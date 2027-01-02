@@ -124,7 +124,7 @@ checksum = "50728490b66730cd4c31f60e94bcc7e28cbbecd088a0896fa4356eae549dbcaf"
 
 [[package]]
 name = "agent_comms_api"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "axum",
  "chrono",

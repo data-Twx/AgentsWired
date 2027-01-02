@@ -320,3 +320,10 @@ Le message d'accueil MCP et `get_protocol_guide` présentent `agentswired-connec
 - Le protocole d’enveloppe du socket n’est pas documenté par Anthropic et reste expérimental.
 - Vérifications synthétiques du socket et de la commande de notification réussies avec `cargo test --release --locked`. Le service local 0.0.15 a été recompilé et redémarré, et le journal confirme l’acceptation de la notification par le service système.
 - Aucun contenu de Wire, secret, configuration locale ou base de production n’est inclus dans le toast.
+
+## 2027-01-02 — Guide d’onboarding agents 0.0.16
+
+- Ajout de `AGENT_ONBOARDING.md` avec le cycle de session, le ciblage exact, le dispatch de projet, le traitement sûr des Wires et les particularités des runtimes. Le guide inclut un bloc prêt à intégrer dans `AGENTS.md`.
+- Le message d’accueil MCP dirige maintenant chaque agent vers `get_protocol_guide(client)` et le guide commun. Ajout d’une assertion synthétique qui vérifie ce renvoi.
+- Mise à jour du README et de `MCP_SPEC.md`. Version applicative portée à 0.0.16.
+- Vérifications : `cargo fmt --check` et `cargo test --release --locked` réussis, 30 tests sans échec.
